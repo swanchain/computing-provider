@@ -89,14 +89,20 @@ func parseBackendCounters(r io.Reader) (prompt, generated float64, ok bool) {
 
 // BackendUsageSample is one reading of an endpoint's cumulative counters.
 type BackendUsageSample struct {
-	ID        uint      `gorm:"primaryKey;autoIncrement"`
-	Endpoint  string    `gorm:"index;not null"`
-	Time      time.Time `gorm:"index;not null"`
-	Prompt    float64
-	Generated float64
+	ID uint `gorm:"primaryKey;autoIncrement"`
+	// The counter index serves "one counter's values since T", which the
+	// Proxies view asks for on every refresh. It holds the values too, so the
+	// read never touches the table: on the time index alone it read every
+	// counter's last day, and on the endpoint index its whole retention.
+	Endpoint  string    `gorm:"index;index:idx_backend_usage_samples_counter,priority:1;not null"`
+	Time      time.Time `gorm:"index;index:idx_backend_usage_samples_counter,priority:2;not null"`
+	Prompt    float64   `gorm:"index:idx_backend_usage_samples_counter,priority:3"`
+	Generated float64   `gorm:"index:idx_backend_usage_samples_counter,priority:4"`
 }
 
 func (BackendUsageSample) TableName() string { return "backend_usage_samples" }
+
+const backendCounterIndex = "idx_backend_usage_samples_counter"
 
 // BackendEndpointStatus says whether an endpoint's counters can be read.
 type BackendEndpointStatus struct {
@@ -179,6 +185,11 @@ func (b *BackendUsageSampler) Start() error {
 	database := db.NewDbService()
 	if database == nil {
 		return nil
+	}
+	if !database.Migrator().HasIndex(&BackendUsageSample{}, backendCounterIndex) {
+		// Built once, over every stored sample: tens of seconds on a node
+		// that has kept a month of them, before the hub is connected.
+		logs.GetLogger().Infof("Indexing stored backend usage samples (one-time, may take a minute)")
 	}
 	if err := database.AutoMigrate(&BackendUsageSample{}); err != nil {
 		return err
