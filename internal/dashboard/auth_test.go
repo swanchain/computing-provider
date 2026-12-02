@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -215,6 +216,42 @@ func TestDashboardRefusesForeignHost(t *testing.T) {
 		r.ServeHTTP(rec, req)
 		if rec.Code != want {
 			t.Errorf("Host %s: %d, want %d", host, rec.Code, want)
+		}
+	}
+}
+
+// A browser sends Origin on a cross-site POST, and a simple one needs no
+// preflight: the change would be made even though the page cannot read the
+// answer. Same-origin dashboard calls and non-browser clients must still work.
+func TestSameOriginWrites(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(AllowedHosts(), SameOriginWrites())
+	r.POST("/x", func(c *gin.Context) { c.Status(200) })
+	r.GET("/x", func(c *gin.Context) { c.Status(200) })
+	cases := []struct {
+		method, origin string
+		want           int
+	}{
+		{"POST", "https://evil.example", 403},
+		{"POST", "null", 403},
+		{"POST", "", 200},                      // curl, SDKs, the dashboard proxy
+		{"POST", "http://40.49.6.2:3060", 200}, // the dashboard on the LAN
+		{"POST", "http://127.0.0.1:3060", 200}, // the dashboard on loopback
+		{"POST", "http://localhost:5173", 200}, // the Vite dev server
+		{"GET", "https://evil.example", 200},   // reads are not changed
+	}
+	for _, tc := range cases {
+		req := httptest.NewRequest(tc.method, "/x", strings.NewReader("{}"))
+		req.Host = "127.0.0.1:9087"
+		if tc.origin != "" {
+			req.Header.Set("Origin", tc.origin)
+		}
+		req.Header.Set("Content-Type", "text/plain")
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != tc.want {
+			t.Errorf("%s with Origin %q: %d, want %d", tc.method, tc.origin, rec.Code, tc.want)
 		}
 	}
 }

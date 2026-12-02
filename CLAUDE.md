@@ -948,7 +948,12 @@ what a DNS-rebinding page sends. The API sends no CORS headers; the dashboard
 reaches it through its own same-origin proxy. The gateway also refuses any
 request carrying `Origin`: browsers add it to every cross-origin POST,
 including the preflight-free `text/plain` ones a page could use to spend
-subscription accounts, and SDKs, curl and agents never send it.
+subscription accounts, and SDKs, curl and agents never send it. The API and
+the dashboard refuse a write (anything but GET/HEAD/OPTIONS) whose `Origin`
+names a host that check would refuse, `null` included (`SameOriginWrites`),
+whether or not a token is required — under `--no-auth` it is the only thing
+between a page in the operator's browser and the node's settings. Requests with
+no `Origin`, and the dashboard's own same-host calls, pass.
 
 **Inference endpoints** (`/inference/`):
 - `GET /metrics` — JSON metrics summary

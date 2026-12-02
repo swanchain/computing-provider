@@ -179,7 +179,7 @@ func runDaemon(cctx *cli.Context) error {
 	// same-origin proxy, and "Access-Control-Allow-Origin: *" let any web page
 	// the operator visited read every monitoring route. The Host check stops a
 	// DNS-rebinding page from posing as same-origin instead.
-	r.Use(dashboard.AllowedHosts(cctx.String("host")))
+	r.Use(dashboard.AllowedHosts(cctx.String("host")), dashboard.SameOriginWrites(cctx.String("host")))
 	if cctx.Bool("pprof") {
 		// Off by default, and never open: goroutine dumps and the command
 		// line describe the node to whoever can reach the port.
