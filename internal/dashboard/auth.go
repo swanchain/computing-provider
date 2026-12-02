@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -219,6 +220,43 @@ func AllowedHosts(extra ...string) gin.HandlerFunc {
 		}
 		c.Next()
 	}
+}
+
+// SameOriginWrites refuses, with 403, a request that changes state and carries
+// an Origin naming a host this machine does not answer to.
+//
+// A browser sends Origin on every cross-site POST, and a "simple" one (a form,
+// or text/plain) goes out without a preflight, so the page cannot read the
+// answer but the change is still made. The Host check does not catch it: the
+// request is addressed to this machine. A token does, unless the API runs
+// with --no-auth — so this applies always, as a second line rather than the
+// only one. Clients that are not browsers (curl, SDKs, the dashboard's own
+// proxy) send no Origin and are unaffected, and reads are left alone: a page
+// cannot see their responses across origins.
+func SameOriginWrites(extra ...string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		switch c.Request.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions:
+			c.Next()
+			return
+		}
+		origin := c.GetHeader("Origin")
+		if origin != "" && !originAllowed(origin, extra...) {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "cross-origin request refused"})
+			return
+		}
+		c.Next()
+	}
+}
+
+// originAllowed reports whether an Origin header names an allowed host. An
+// opaque origin ("null", from a sandboxed frame or a file) names none.
+func originAllowed(origin string, extra ...string) bool {
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	return hostcheck.Allowed(u.Host, extra...)
 }
 
 // APIAnswersWithoutToken reports whether the API behind apiTarget serves a
