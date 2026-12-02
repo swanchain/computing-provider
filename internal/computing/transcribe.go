@@ -44,7 +44,20 @@ const (
 	maxTranscriptionFile = 25 << 20 // OpenAI's own upload limit
 	transcriptionTimeout = 5 * time.Minute
 	appendChunkBytes     = realtimeSampleRate * 2 // one second of audio per event
+
+	// maxTranscriptionSeconds bounds the decoded audio, whatever the upload's
+	// size: a compressed file, or a WAV header declaring a tiny sample rate,
+	// can expand a few kilobytes into gigabytes of PCM, and running out of
+	// memory ends the daemon rather than the request.
+	maxTranscriptionSeconds = 60 * 60
+	maxTranscriptionPCM     = maxTranscriptionSeconds * realtimeSampleRate * 2
+	// WAV sample rates outside this range are not speech recordings, and the
+	// low end is what turns a small file into an enormous resampled one.
+	minWAVSampleRate = 8000
+	maxWAVSampleRate = 384000
 )
+
+var errAudioTooLong = fmt.Errorf("audio is longer than %d minutes", maxTranscriptionSeconds/60)
 
 // transcriptionRequest is what the hub sends: the multipart upload re-encoded
 // as JSON, the file as base64.
@@ -231,15 +244,40 @@ func toRealtimePCM(ctx context.Context, file []byte) ([]byte, error) {
 	if err != nil {
 		return nil, errors.New("only WAV audio is accepted by this provider (install ffmpeg for mp3, m4a, ogg, webm and flac)")
 	}
+	// -t stops ffmpeg one second past the limit, so an over-long file is
+	// recognised as such without decoding all of it; the writer's cap holds
+	// even if ffmpeg ignores -t for some input.
 	cmd := exec.CommandContext(ctx, ffmpeg, "-hide_banner", "-loglevel", "error",
-		"-i", "pipe:0", "-f", "s16le", "-ac", "1", "-ar", fmt.Sprint(realtimeSampleRate), "pipe:1")
+		"-i", "pipe:0", "-t", fmt.Sprint(maxTranscriptionSeconds+1),
+		"-f", "s16le", "-ac", "1", "-ar", fmt.Sprint(realtimeSampleRate), "pipe:1")
 	cmd.Stdin = bytes.NewReader(file)
-	var out, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &stderr
-	if err := cmd.Run(); err != nil {
+	out := &cappedBuffer{limit: maxTranscriptionPCM}
+	var stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = out, &stderr
+	err = cmd.Run()
+	if out.over {
+		return nil, errAudioTooLong
+	}
+	if err != nil {
 		return nil, fmt.Errorf("could not decode the audio file: %s", strings.TrimSpace(stderr.String()))
 	}
-	return out.Bytes(), nil
+	return out.buf.Bytes(), nil
+}
+
+// cappedBuffer keeps at most limit bytes and fails the write that would pass
+// it, which ends the decoder's output instead of buffering all of it.
+type cappedBuffer struct {
+	buf   bytes.Buffer
+	limit int
+	over  bool
+}
+
+func (c *cappedBuffer) Write(p []byte) (int, error) {
+	if c.buf.Len()+len(p) > c.limit {
+		c.over = true
+		return 0, errAudioTooLong
+	}
+	return c.buf.Write(p)
 }
 
 // decodeWAV reads a RIFF/WAVE file — integer PCM at 8, 16, 24 or 32 bits, or
@@ -282,12 +320,18 @@ func decodeWAV(file []byte) ([]byte, error) {
 	if channels == 0 || rate == 0 {
 		return nil, errors.New("WAV file declares no channels or sample rate")
 	}
+	if rate < minWAVSampleRate || rate > maxWAVSampleRate {
+		return nil, fmt.Errorf("WAV sample rate %d Hz is outside %d-%d Hz", rate, minWAVSampleRate, maxWAVSampleRate)
+	}
 	sample, width, err := wavSampleReader(format, bits)
 	if err != nil {
 		return nil, err
 	}
 	frame := width * int(channels)
 	frames := len(data) / frame
+	if frames/int(rate) > maxTranscriptionSeconds {
+		return nil, errAudioTooLong
+	}
 	mono := make([]float64, frames)
 	for i := 0; i < frames; i++ {
 		var sum float64
