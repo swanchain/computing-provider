@@ -1757,12 +1757,12 @@ func (c *InferenceClient) handleInference(requestID string, payload InferencePay
 		// Extract token counts from response if available
 		tokensIn, tokensOut := extractTokenCounts(response.Response)
 		rec := RequestMetric{
-			Source:    SourceHub,
-			RequestID: requestID,
-			Model:     payload.ModelID,
-			StartTime: startTime,
-			EndTime:   time.Now(),
-			LatencyMs: latencyFloat,
+			Source:     SourceHub,
+			RequestID:  requestID,
+			Model:      payload.ModelID,
+			StartTime:  startTime,
+			EndTime:    time.Now(),
+			LatencyMs:  latencyFloat,
 			TokensIn:   tokensIn,
 			TokensOut:  tokensOut,
 			Success:    true,
@@ -1834,13 +1834,13 @@ func (c *InferenceClient) handleStreamingInference(ctx context.Context, requestI
 
 	// Record metrics for streaming request
 	streamReq := RequestMetric{
-		RequestID: requestID,
-		Model:     payload.ModelID,
-		StartTime: startTime,
-		EndTime:   time.Now(),
-		LatencyMs: latencyFloat,
-		TokensIn:  int(tokensIn),
-		TokensOut: int(tokensOut),
+		RequestID:  requestID,
+		Model:      payload.ModelID,
+		StartTime:  startTime,
+		EndTime:    time.Now(),
+		LatencyMs:  latencyFloat,
+		TokensIn:   int(tokensIn),
+		TokensOut:  int(tokensOut),
 		Streaming:  true,
 		Success:    err == nil,
 		StatusCode: statusCode,
