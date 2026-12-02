@@ -3,7 +3,6 @@ package computing
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -149,7 +148,7 @@ func defaultTransportDialContext(dialer *net.Dialer) func(context.Context, strin
 
 var httpClient = &http.Client{
 	Transport: &http.Transport{
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+		DialTLSContext: dialBackendTLS,
 		DialContext: defaultTransportDialContext(&net.Dialer{
 			Timeout:   30 * time.Second,
 			KeepAlive: 30 * time.Second,

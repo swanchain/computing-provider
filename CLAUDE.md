@@ -772,6 +772,13 @@ request the gateway sent it: `healthy` if the backend answered (a 400 or 429
 counts — that is the request, not the backend), `unreachable` if it did not,
 `unknown` before the first. A request the client abandoned is not counted.
 
+**Backend TLS is verified.** Every client facing a model backend checks its
+certificate, because the model's `api_key` travels on that connection; they
+all used to skip the check. `"tls_insecure": true` in a model's entry opts the
+hosts of its `endpoint` and `local_endpoint` out, for a self-signed backend.
+The decision is made in `dialBackendTLS`, where the dialled host is known — a
+`tls.Config` callback does not see the server name for an IP address.
+
 `"local_only": true` keeps a model to the gateway entirely: it is dropped from
 every registration (the startup list from config.toml and the re-registration
 after a models.json reload, which sends every ready model and ignores

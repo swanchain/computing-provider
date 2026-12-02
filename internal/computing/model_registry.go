@@ -53,6 +53,7 @@ type RegisteredModel struct {
 	LocalEndpoint string  `json:"local_endpoint,omitempty"` // Local gateway backend, when it differs from Endpoint
 	LocalAPIKey   string  `json:"-"`                        // Never exposed, like APIKey
 	LocalOnly     bool    `json:"local_only,omitempty"`     // Served to the local gateway only, never to the hub
+	TLSInsecure   bool    `json:"tls_insecure,omitempty"`   // Accept any certificate from this model's backends
 	MaxConcurrent int     `json:"max_concurrent,omitempty"` // Own in-flight limit, declared to the hub; 0 = global default
 	RPM           float64 `json:"rpm,omitempty"`            // Own request rate per minute; 0 = global default
 	// LocalHealth and LocalError report LocalEndpoint's last reachability
@@ -229,6 +230,7 @@ func (r *ModelRegistry) loadConfig() error {
 				existingModel.LocalEndpoint != mapping.LocalEndpoint ||
 				existingModel.LocalAPIKey != mapping.LocalAPIKey ||
 				existingModel.LocalOnly != mapping.LocalOnly ||
+				existingModel.TLSInsecure != mapping.TLSInsecure ||
 				existingModel.MaxConcurrent != mapping.MaxConcurrent ||
 				existingModel.RPM != mapping.RPM ||
 				existingModel.fileDisabled != mapping.Disabled {
@@ -246,6 +248,7 @@ func (r *ModelRegistry) loadConfig() error {
 				existingModel.LocalAPIKey = mapping.LocalAPIKey
 				existingModel.MaxConcurrent = mapping.MaxConcurrent
 				existingModel.RPM = mapping.RPM
+				existingModel.TLSInsecure = mapping.TLSInsecure
 				localOnlyChanged := existingModel.LocalOnly != mapping.LocalOnly
 				existingModel.LocalOnly = mapping.LocalOnly
 				if localOnlyChanged && existingModel.State != ModelStateDisabled {
@@ -297,6 +300,7 @@ func (r *ModelRegistry) loadConfig() error {
 				LocalEndpoint: mapping.LocalEndpoint,
 				LocalAPIKey:   mapping.LocalAPIKey,
 				LocalOnly:     mapping.LocalOnly,
+				TLSInsecure:   mapping.TLSInsecure,
 				MaxConcurrent: mapping.MaxConcurrent,
 				RPM:           mapping.RPM,
 				Health:        ModelHealthUnknown,

@@ -1152,7 +1152,7 @@ func (c *InferenceClient) detectServingEngine() string {
 	httpClient := &http.Client{
 		Timeout: 3 * time.Second,
 		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+			DialTLSContext: dialBackendTLS,
 		},
 	}
 

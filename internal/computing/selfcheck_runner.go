@@ -2,6 +2,7 @@ package computing
 
 import (
 	"fmt"
+	"net/http"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -600,9 +601,13 @@ func stripDetail(msg string) string {
 	return strings.TrimSpace(msg)
 }
 
+// selfCheckTransport carries the audit's probes, shared so idle connections
+// are reused rather than leaked by a transport per audit.
+var selfCheckTransport = &http.Transport{DialTLSContext: dialBackendTLS, IdleConnTimeout: 90 * time.Second}
+
 // selfCheckOptions builds the audit's inputs from current config.
 func selfCheckOptions(cpPath string) selfcheck.Options {
-	opt := selfcheck.Options{RepoPath: cpPath}
+	opt := selfcheck.Options{RepoPath: cpPath, Transport: selfCheckTransport}
 	cfg := conf.GetConfig()
 	if cfg == nil {
 		return opt
