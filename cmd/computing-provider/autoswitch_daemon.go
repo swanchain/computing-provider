@@ -96,41 +96,69 @@ func startAutoSwitch(ctx context.Context, cpRepoPath string, cfg *conf.ComputeNo
 // whose VRAM the new models need. Starting first would try to fit both at once
 // and fail on a node that is anywhere near full.
 //
-// A failure part-way is returned rather than swallowed, and the scheduler does
-// not record a switch that failed — so the node retries next cycle rather than
-// entering a dwell period it did not earn.
+// Everything that can be checked without changing the node is checked first:
+// a model with no local weights used to be found only after the models it was
+// to replace had been stopped, leaving the node serving less than before.
+//
+// A failure is returned rather than swallowed. One that happens after the node
+// has changed is a PartialSwitchError, which the scheduler counts as a switch
+// so the dwell time and the daily cap still bound it; one before any change is
+// a plain error, and the next cycle may retry.
 func executeSwitch(ctx context.Context, manager *runtime.Manager, cpRepoPath string, decision *autoswitch.Decision) error {
+	type serve struct{ modelID, weights, backend string }
+	serves := make([]serve, 0, len(decision.Serve))
+	for _, modelID := range decision.Serve {
+		// The scheduler cannot yet obtain weights it does not have, so a
+		// model with none refuses the whole plan before anything is stopped.
+		weights, backend, err := resolveLocalWeights(modelID)
+		if err != nil {
+			return fmt.Errorf("cannot serve %s: %w", modelID, err)
+		}
+		serves = append(serves, serve{modelID, weights, backend})
+	}
+
+	changed := false
+	fail := func(err error) error {
+		if changed {
+			return &autoswitch.PartialSwitchError{Err: err}
+		}
+		return err
+	}
+
 	for _, modelID := range decision.Stop {
 		if _, err := manager.Stop(ctx, modelID, runtime.StopOptions{
 			Remove:  true,
 			Reason:  decision.Reason,
 			Decider: runtime.DeciderAutoSwitch,
 		}); err != nil {
-			return fmt.Errorf("could not stop %s: %w", modelID, err)
+			return fail(fmt.Errorf("could not stop %s: %w", modelID, err))
 		}
+		changed = true
 	}
 
-	for _, modelID := range decision.Serve {
-		// The scheduler cannot yet obtain weights it does not have, so a
-		// model with none is reported rather than silently skipped: a plan
-		// that half executed is worse than one that refused, and the operator
-		// needs to know which half.
-		weights, backend, err := resolveLocalWeights(modelID)
-		if err != nil {
-			return fmt.Errorf("cannot serve %s: %w", modelID, err)
-		}
-
+	for _, sv := range serves {
 		if _, err := manager.Serve(ctx, &runtime.ServeSpec{
-			ModelID: modelID,
-			Backend: backend,
-			Weights: weights,
+			ModelID: sv.modelID,
+			Backend: sv.backend,
+			Weights: sv.weights,
 		}, runtime.ServeOptions{
 			WaitReady: true,
 			Reason:    decision.Reason,
 			Decider:   runtime.DeciderAutoSwitch,
 		}); err != nil {
-			return fmt.Errorf("could not serve %s: %w", modelID, err)
+			// A server that never became ready is stopped but kept: its logs
+			// say why, and left running under its restart policy it would
+			// hold VRAM and make every later attempt fail as "already
+			// served". A plan that never created one has nothing to stop.
+			if _, stopErr := manager.Stop(ctx, sv.modelID, runtime.StopOptions{
+				Reason:  "did not become ready during an auto-switch",
+				Decider: runtime.DeciderAutoSwitch,
+			}); stopErr == nil {
+				changed = true
+			}
+			return fail(fmt.Errorf("could not serve %s: %w", sv.modelID, err))
 		}
+		changed = true
 	}
 	return nil
 }
