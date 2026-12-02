@@ -1,0 +1,83 @@
+name: CI
+
+# Builds and tests every pull request and every push to main. Until this
+# existed the only check on a PR was the keyword scan, so a change that did not
+# compile, failed its tests or shipped a dashboard bundle older than its source
+# could be merged with every check green.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build
+        run: go build ./...
+
+      - name: Vet
+        run: go vet ./...
+
+      # Only the files this change touches: older files predate the check, and
+      # failing every PR on them would teach people to ignore it.
+      - name: gofmt (changed files)
+        if: github.event_name == 'pull_request'
+        run: |
+          git fetch --no-tags --depth=1 origin "${{ github.base_ref }}"
+          files=$(git diff --name-only --diff-filter=ACMR FETCH_HEAD -- '*.go')
+          [ -z "$files" ] && exit 0
+          bad=$(gofmt -l $files)
+          if [ -n "$bad" ]; then
+            echo "::error::not gofmt-formatted:"; echo "$bad"; exit 1
+          fi
+
+      - name: Test
+        run: go test -count=1 ./...
+
+  dashboard:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: internal/dashboard/ui
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: internal/dashboard/ui/package-lock.json
+
+      - run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Type-check and build
+        run: npm run build
+
+      # The binary embeds ui/dist as committed, so a source change without a
+      # rebuilt bundle ships the old dashboard. The build is reproducible, so
+      # any difference here is a bundle that was not rebuilt.
+      - name: Committed bundle matches the source
+        run: |
+          if [ -n "$(git status --porcelain -- dist)" ]; then
+            echo "::error::internal/dashboard/ui/dist is stale; run 'npm run build' and commit it"
+            git status --short -- dist
+            exit 1
+          fi
