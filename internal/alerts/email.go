@@ -1,9 +1,12 @@
 package alerts
 
 import (
+	"crypto/rand"
 	"crypto/tls"
+	"encoding/hex"
 	"fmt"
 	"html"
+	"mime/quotedprintable"
 	"net"
 	"net/smtp"
 	"sort"
@@ -122,10 +125,15 @@ func (s *emailSender) compose(e Event) string {
 	if e.ModelID != "" {
 		subject += " — " + e.ModelID
 	}
+	// Parts of the subject can come from the hub (a model ID, an event name).
+	// A line break in any of them would end the Subject header and start one
+	// of the sender's choosing.
+	subject = headerSafe(subject)
 
-	// Fixed rather than random: a boundary is only required to be absent from
-	// the body, and the body is escaped or plain text that cannot contain this.
-	const boundary = "cp-alert-boundary-8f2a1c"
+	// Random per message, and both parts quoted-printable: text in the parts
+	// can come from the hub, and with a fixed boundary a message containing
+	// that boundary on a line of its own would start a part of its own.
+	boundary := newBoundary()
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "From: %s\r\n", s.cfg.Sender())
@@ -136,16 +144,44 @@ func (s *emailSender) compose(e Event) string {
 	fmt.Fprintf(&b, "Content-Type: multipart/alternative; boundary=\"%s\"\r\n", boundary)
 	b.WriteString("\r\n")
 
-	fmt.Fprintf(&b, "--%s\r\n", boundary)
-	b.WriteString("Content-Type: text/plain; charset=utf-8\r\n\r\n")
-	b.WriteString(s.composeText(e, node))
-
-	fmt.Fprintf(&b, "\r\n--%s\r\n", boundary)
-	b.WriteString("Content-Type: text/html; charset=utf-8\r\n\r\n")
-	b.WriteString(s.composeHTML(e, node))
-
-	fmt.Fprintf(&b, "\r\n--%s--\r\n", boundary)
+	writePart(&b, boundary, "text/plain", s.composeText(e, node))
+	writePart(&b, boundary, "text/html", s.composeHTML(e, node))
+	fmt.Fprintf(&b, "--%s--\r\n", boundary)
 	return b.String()
+}
+
+// writePart writes one quoted-printable part. Quoted-printable keeps every
+// line short and every byte printable, so nothing in the body can be read as
+// MIME structure.
+func writePart(b *strings.Builder, boundary, contentType, body string) {
+	fmt.Fprintf(b, "--%s\r\n", boundary)
+	fmt.Fprintf(b, "Content-Type: %s; charset=utf-8\r\n", contentType)
+	b.WriteString("Content-Transfer-Encoding: quoted-printable\r\n\r\n")
+	qp := quotedprintable.NewWriter(b)
+	qp.Write([]byte(body))
+	qp.Close()
+	b.WriteString("\r\n")
+}
+
+func newBoundary() string {
+	var r [16]byte
+	if _, err := rand.Read(r[:]); err != nil {
+		// crypto/rand does not fail on supported platforms; a time-based
+		// value still differs per message.
+		return fmt.Sprintf("cp-alert-%x", time.Now().UnixNano())
+	}
+	return "cp-alert-" + hex.EncodeToString(r[:])
+}
+
+// headerSafe replaces control characters, CR and LF among them, so a value
+// stays inside the one header it was written into.
+func headerSafe(v string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, v)
 }
 
 // severityMark gives the subject line a glyph, so a phone notification shows
