@@ -2,6 +2,7 @@ package autoswitch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -52,6 +53,15 @@ type Scheduler struct {
 
 // CycleOutcome is what one cycle did. Distinct from Outcome, which pairs a
 // past decision with what it actually earned.
+// PartialSwitchError is what Execute returns when it failed after changing
+// what the node serves — a model was already stopped, or started. The
+// scheduler records it as a switch, so the dwell time and the daily cap apply
+// to it; a plain error means nothing changed and the next cycle may retry.
+type PartialSwitchError struct{ Err error }
+
+func (e *PartialSwitchError) Error() string { return e.Err.Error() }
+func (e *PartialSwitchError) Unwrap() error { return e.Err }
+
 type CycleOutcome struct {
 	At       time.Time `json:"at"`
 	Decision *Decision `json:"decision,omitempty"`
@@ -169,21 +179,28 @@ func (s *Scheduler) RunCycle(ctx context.Context) CycleOutcome {
 	logs.GetLogger().Infof("auto-switch: switching — serve %v, stop %v (%s)",
 		verdict.Effective.Serve, verdict.Effective.Stop, verdict.Effective.Reason)
 
+	var baseline float64
+	if snapshot.CurrentDailyUSD != nil {
+		baseline = *snapshot.CurrentDailyUSD
+	}
+
 	if err := s.Execute(ctx, &verdict.Effective); err != nil {
-		// Not recorded as a switch. A failed execution has not changed what
-		// the node serves, and recording it would start a dwell period the
-		// node has not earned, blocking the retry.
 		outcome.Err = fmt.Sprintf("switch failed: %v", err)
 		logs.GetLogger().Errorf("auto-switch: %s", outcome.Err)
+		// A failure that changed nothing is not recorded: it would start a
+		// dwell period the node has not earned and block the retry. One that
+		// stopped models first has changed what the node serves, and must
+		// count against the dwell time and the daily cap — otherwise every
+		// cycle may stop another model and fail again, emptying the node.
+		var partial *PartialSwitchError
+		if errors.As(err, &partial) {
+			s.History.RecordSwitch(now, &verdict.Effective, baseline)
+		}
 		s.persist()
 		s.report(outcome)
 		return outcome
 	}
 
-	var baseline float64
-	if snapshot.CurrentDailyUSD != nil {
-		baseline = *snapshot.CurrentDailyUSD
-	}
 	s.History.RecordSwitch(now, &verdict.Effective, baseline)
 	outcome.Executed = true
 

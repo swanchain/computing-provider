@@ -361,3 +361,30 @@ func TestRunCycleWithoutHistoryRefusesRatherThanPanicking(t *testing.T) {
 		t.Errorf("violations = %+v", out.Verdict.Violations)
 	}
 }
+
+// A switch that stopped models and then failed has changed what the node
+// serves. Left unrecorded, the next cycle may stop another model and fail
+// again, and the dwell time and daily cap never apply: the node empties.
+func TestAPartialSwitchCountsAgainstDwellAndDailyLimit(t *testing.T) {
+	h := newHarness(t, Policy{MinMarginUSD: 0.50, ConfirmCycles: 1, MinDwell: 6 * time.Hour, MaxSwitchesDay: 1})
+	h.decision = switchTo("new/Model", 20)
+	h.execErr = &PartialSwitchError{Err: fmt.Errorf("could not serve new/Model: not ready")}
+
+	out := h.run()
+	if out.Executed || out.Err == "" {
+		t.Fatalf("executed=%v err=%q, want a reported failure", out.Executed, out.Err)
+	}
+	if h.sched.History.LastSwitch() == nil {
+		t.Fatal("a switch that had already stopped models was not recorded")
+	}
+
+	h.advance(30 * time.Minute)
+	h.execErr = nil
+	out = h.run()
+	if out.Executed {
+		t.Fatal("switched again straight after a partial switch")
+	}
+	if !violated(out.Verdict, RuleDwell) && !violated(out.Verdict, RuleDailyLimit) {
+		t.Errorf("violations = %+v", out.Verdict.Violations)
+	}
+}
