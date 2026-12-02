@@ -2,6 +2,7 @@ package computing
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"net/url"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/swanchain/computing-provider-v2/internal/cliproxy"
 	"github.com/swanchain/computing-provider-v2/internal/db"
+	"gorm.io/gorm"
 )
 
 // The accounts behind each CLIProxyAPI instance this node uses.
@@ -362,17 +364,19 @@ func (b *BackendUsageSampler) knownProxy(ep string) bool {
 		return false
 	}
 	var rows []BackendUsageSample
-	prefix := ep + perModelSep
-	if err := database.Select("endpoint").Where("endpoint LIKE ?", prefix+"%").Limit(50).Find(&rows).Error; err != nil {
+	lo, hi := perModelRange(ep)
+	if err := database.Select("endpoint").Where("endpoint >= ? AND endpoint < ?", lo, hi).Limit(1).Find(&rows).Error; err != nil {
 		return false
 	}
-	for _, r := range rows {
-		// LIKE treats URL underscores as wildcards; the prefix check is exact.
-		if strings.HasPrefix(r.Endpoint, prefix) {
-			return true
-		}
-	}
-	return false
+	return len(rows) > 0
+}
+
+// perModelRange bounds the per-model keys of endpoint, for an index range
+// scan: every key is endpoint+"#"+model, and "$" is the byte after "#".
+// A LIKE prefix match cannot use the endpoint index in SQLite, so it read
+// the whole table, and the Proxies view paid that on every refresh.
+func perModelRange(endpoint string) (lo, hi string) {
+	return endpoint + perModelSep, endpoint + string(rune(perModelSep[0]+1))
 }
 
 // quotaWindows reads the usage windows from the rate-limit headers the
@@ -416,13 +420,62 @@ func proxyTokens24h(endpoint string, names map[string]string) (in, out int64, me
 	if database == nil {
 		return
 	}
-	var rows []BackendUsageSample
-	since := time.Now().Add(-24 * time.Hour)
-	if err := database.Where("endpoint LIKE ? AND time >= ?", endpoint+perModelSep+"%", since).
-		Order("endpoint, time").Find(&rows).Error; err != nil {
+	keys, err := perModelKeys(database, endpoint)
+	if err != nil {
 		return
 	}
+	var rows []BackendUsageSample
+	since := time.Now().Add(-24 * time.Hour)
+	for _, key := range keys {
+		ss, err := counterValuesSince(database, key, since)
+		if err != nil {
+			return
+		}
+		rows = append(rows, ss...)
+	}
 	return summarizeProxyTokens24h(endpoint, rows, names)
+}
+
+// counterValuesSince reads one counter's values since a time, in order. Only
+// the values are scanned: a proxy's day is tens of thousands of samples, and
+// decoding each into a full row through GORM cost more than the query. The
+// returned samples carry no time, which the 24-hour total does not use.
+func counterValuesSince(database *gorm.DB, key string, since time.Time) ([]BackendUsageSample, error) {
+	rows, err := database.Model(&BackendUsageSample{}).Select("prompt, generated").
+		Where("endpoint = ? AND time >= ?", key, since).Order("time").Rows()
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []BackendUsageSample
+	for rows.Next() {
+		var prompt, generated sql.NullFloat64
+		if err := rows.Scan(&prompt, &generated); err != nil {
+			return nil, err
+		}
+		out = append(out, BackendUsageSample{Endpoint: key, Prompt: prompt.Float64, Generated: generated.Float64})
+	}
+	return out, rows.Err()
+}
+
+// perModelKeys lists the per-model counter keys stored for endpoint. Each
+// step jumps the index to the next distinct key, so the cost is one index
+// lookup per model rather than a pass over every sample the proxy has.
+func perModelKeys(database *gorm.DB, endpoint string) ([]string, error) {
+	after, hi := perModelRange(endpoint) // a key equal to the bound names no model
+	var keys []string
+	for {
+		var next sql.NullString
+		if err := database.Model(&BackendUsageSample{}).Select("MIN(endpoint)").
+			Where("endpoint > ? AND endpoint < ?", after, hi).Scan(&next).Error; err != nil {
+			return nil, err
+		}
+		if !next.Valid {
+			return keys, nil
+		}
+		keys = append(keys, next.String)
+		after = next.String
+	}
 }
 
 func summarizeProxyTokens24h(endpoint string, rows []BackendUsageSample, names map[string]string) (in, out int64, measured bool, models []ProxyModelUsage) {
@@ -430,8 +483,8 @@ func summarizeProxyTokens24h(endpoint string, rows []BackendUsageSample, names m
 	prefix := endpoint + perModelSep
 	byKey := map[string][]BackendUsageSample{}
 	for _, r := range rows {
-		// SQL LIKE can treat URL underscores as wildcards; the exact prefix
-		// check keeps another proxy's counters out of this instance.
+		// The exact prefix check keeps another proxy's counters out of this
+		// instance whatever the caller passed in.
 		if !strings.HasPrefix(r.Endpoint, prefix) {
 			continue
 		}
