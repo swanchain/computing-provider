@@ -962,6 +962,12 @@ whether or not a token is required — under `--no-auth` it is the only thing
 between a page in the operator's browser and the node's settings. Requests with
 no `Origin`, and the dashboard's own same-host calls, pass.
 
+A dashboard bound to a network address will not proxy an API that answers
+without a token to anyone but this machine. It refuses to start in front of
+one, and because the daemon is a separate process that can come up later with
+`--no-auth`, it asks again at most every 30 s while proxying
+(`openAPIGuard`); while the API is open, network clients get 403.
+
 **Inference endpoints** (`/inference/`):
 - `GET /metrics` — JSON metrics summary
 - `GET /metrics/prometheus` — Prometheus format

@@ -20,15 +20,22 @@ type Server struct {
 	host      string
 	port      string
 	apiTarget string
+	// openAPI is set when the dashboard binds a network address; see
+	// openAPIGuard. On loopback every client is local, as the API is.
+	openAPI *openAPIGuard
 }
 
 // NewServer creates a new dashboard server
 func NewServer(host string, port string, apiTarget string) *Server {
-	return &Server{
+	s := &Server{
 		host:      host,
 		port:      port,
 		apiTarget: apiTarget,
 	}
+	if !isLoopbackHost(host) {
+		s.openAPI = newOpenAPIGuard(apiTarget)
+	}
+	return s
 }
 
 // Start starts the dashboard server
@@ -76,6 +83,12 @@ func (s *Server) Start() error {
 
 // proxyAPI proxies requests to the main API server
 func (s *Server) proxyAPI(c *gin.Context) {
+	// An API without a token is meant for this machine only; proxying it to
+	// a client on the network would hand that client operator control.
+	if s.openAPI != nil && !loopbackClient(c.Request.RemoteAddr) && s.openAPI.apiOpen() {
+		c.JSON(http.StatusForbidden, gin.H{"error": "the API is running without a token (--no-auth), so the dashboard serves it to this machine only; restart the daemon without --no-auth to use the dashboard from the network"})
+		return
+	}
 	// Create proxy request
 	// EscapedPath preserves encoded slashes in model IDs. Rebuilding the target
 	// from URL.Path would turn openai%2Fgpt-5.4 back into two route segments.
