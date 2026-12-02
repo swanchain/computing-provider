@@ -1306,6 +1306,10 @@ func (s *InferenceService) warnUnknownContext(modelID string, info ModelContextI
 }
 
 // handleWarmup processes model warmup requests from Swan Inference
+// warmupTimeout bounds a warmup, which can include the backend loading the
+// model's weights.
+const warmupTimeout = 10 * time.Minute
+
 func (s *InferenceService) handleWarmup(payload WarmupPayload) (*WarmupResponse, error) {
 	logs.GetLogger().Infof("Handling warmup for model: %s (type: %s)", payload.ModelID, payload.WarmupType)
 	if mse := s.refuseLocalOnly(payload.ModelID); mse != nil {
@@ -1367,10 +1371,14 @@ func (s *InferenceService) handleWarmup(payload WarmupPayload) (*WarmupResponse,
 		headers.Set("Authorization", "Bearer "+apiKey)
 	}
 	httpClient := NewHttpClient(endpoint, headers)
+	// Generous, since a warmup may be the request that makes a backend load
+	// the model, but bounded: one against a hung backend used to wait forever.
+	ctx, cancel := context.WithTimeout(context.Background(), warmupTimeout)
+	defer cancel()
 	sendWarmup := func(maxTokens int) (json.RawMessage, error) {
 		warmupRequest["max_tokens"] = maxTokens
 		var response json.RawMessage
-		err := httpClient.PostJSON("/v1/chat/completions", warmupRequest, &response)
+		err := httpClient.PostJSONContext(ctx, "/v1/chat/completions", warmupRequest, &response)
 		return response, err
 	}
 

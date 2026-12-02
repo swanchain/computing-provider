@@ -1757,12 +1757,12 @@ func (c *InferenceClient) handleInference(requestID string, payload InferencePay
 		// Extract token counts from response if available
 		tokensIn, tokensOut := extractTokenCounts(response.Response)
 		rec := RequestMetric{
-			Source:    SourceHub,
-			RequestID: requestID,
-			Model:     payload.ModelID,
-			StartTime: startTime,
-			EndTime:   time.Now(),
-			LatencyMs: latencyFloat,
+			Source:     SourceHub,
+			RequestID:  requestID,
+			Model:      payload.ModelID,
+			StartTime:  startTime,
+			EndTime:    time.Now(),
+			LatencyMs:  latencyFloat,
 			TokensIn:   tokensIn,
 			TokensOut:  tokensOut,
 			Success:    true,
@@ -1834,13 +1834,13 @@ func (c *InferenceClient) handleStreamingInference(ctx context.Context, requestI
 
 	// Record metrics for streaming request
 	streamReq := RequestMetric{
-		RequestID: requestID,
-		Model:     payload.ModelID,
-		StartTime: startTime,
-		EndTime:   time.Now(),
-		LatencyMs: latencyFloat,
-		TokensIn:  int(tokensIn),
-		TokensOut: int(tokensOut),
+		RequestID:  requestID,
+		Model:      payload.ModelID,
+		StartTime:  startTime,
+		EndTime:    time.Now(),
+		LatencyMs:  latencyFloat,
+		TokensIn:   int(tokensIn),
+		TokensOut:  int(tokensOut),
 		Streaming:  true,
 		Success:    err == nil,
 		StatusCode: statusCode,
@@ -2093,6 +2093,11 @@ func (c *InferenceClient) handleFingerprintChallenge(requestID string, payload V
 	logs.GetLogger().Infof("Fingerprint verification %s completed: success=%v", requestID, allPass)
 }
 
+// deterministicChallengeTimeout bounds one verification completion. The
+// challenge is a short deterministic prompt; a backend that has not answered
+// it in this long is not going to.
+const deterministicChallengeTimeout = 5 * time.Minute
+
 func (c *InferenceClient) handleDeterministicChallenge(requestID string, payload VerifyPayload) {
 	// Parse the challenge
 	var challenge DeterministicChallengeData
@@ -2136,7 +2141,12 @@ func (c *InferenceClient) handleDeterministicChallenge(requestID string, payload
 		Stream:  false,
 	}
 
-	resp, err := c.inferenceHandler(context.Background(), inferPayload)
+	// Bounded, and cancelled on return: the call holds one of the model's
+	// concurrency slots, and a backend that hangs would otherwise hold it
+	// for as long as the daemon runs.
+	ctx, cancel := context.WithTimeout(context.Background(), deterministicChallengeTimeout)
+	defer cancel()
+	resp, err := c.inferenceHandler(ctx, inferPayload)
 	if err != nil {
 		logs.GetLogger().Errorf("Deterministic inference failed for %s: %v", requestID, err)
 		c.sendVerifyResponse(requestID, payload.ChallengeID, false, nil, "inference failed: "+err.Error())
@@ -2284,9 +2294,15 @@ func (c *InferenceClient) runBenchmarkPrompt(modelID string, prompt BenchmarkPro
 		resp *InferenceResponse
 		err  error
 	}
+	// The deadline is on the request itself, not only on this wait: giving
+	// up without cancelling left the backend call running, and with it the
+	// model's concurrency slot, for as long as the backend hung. Enough of
+	// those and every routed request for the model was refused with 429.
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
 	ch := make(chan inferResult, 1)
 	go func() {
-		resp, err := c.inferenceHandler(context.Background(), inferPayload)
+		resp, err := c.inferenceHandler(ctx, inferPayload)
 		ch <- inferResult{resp, err}
 	}()
 
@@ -2295,7 +2311,7 @@ func (c *InferenceClient) runBenchmarkPrompt(modelID string, prompt BenchmarkPro
 	case r := <-ch:
 		resp = r.resp
 		err = r.err
-	case <-time.After(timeout):
+	case <-ctx.Done():
 		err = fmt.Errorf("prompt timed out after %v", timeout)
 	}
 
