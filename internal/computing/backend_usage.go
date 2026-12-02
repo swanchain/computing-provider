@@ -170,7 +170,7 @@ type counterReading struct {
 func NewBackendUsageSampler(endpoints func() map[string]endpointInfo) *BackendUsageSampler {
 	return &BackendUsageSampler{
 		endpoints: endpoints,
-		client:    &http.Client{Timeout: 10 * time.Second},
+		client:    &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DialTLSContext: dialBackendTLS}},
 		status:    make(map[string]BackendEndpointStatus),
 
 		queueTotals: make(map[string]map[string]queueTotal),

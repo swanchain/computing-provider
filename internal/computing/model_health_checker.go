@@ -3,7 +3,6 @@ package computing
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -159,7 +158,7 @@ func NewModelHealthChecker(config HealthCheckConfig) *ModelHealthChecker {
 		httpClient: &http.Client{
 			Timeout: config.Timeout,
 			Transport: &http.Transport{
-				TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+				DialTLSContext: dialBackendTLS,
 				// Probes run once per model per interval — tens of seconds
 				// apart — so a pooled connection buys nothing and costs
 				// correctness. uvicorn, which serves vLLM and SGLang, closes
@@ -175,7 +174,7 @@ func NewModelHealthChecker(config HealthCheckConfig) *ModelHealthChecker {
 		deepClient: &http.Client{
 			Timeout: deepTimeoutOrDefault(config),
 			Transport: &http.Transport{
-				TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
+				DialTLSContext:    dialBackendTLS,
 				DisableKeepAlives: true,
 			},
 		},

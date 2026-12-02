@@ -428,6 +428,7 @@ Each key in `models.json` is the marketplace model ID (must match a value in `Mo
 | `local_only` | No | `true` serves the model through the local gateway only: never registered with Swan Inference (including on hot reload), hub requests refused, no probe completions |
 | `max_concurrent` | No | This model's own in-flight limit, declared to Swan Inference as its concurrency capacity. Absent: the global `[RequestLimits] MaxConcurrent` applies and the built-in per-model default (10) is declared |
 | `rpm` | No | This model's own request rate, per minute. Absent: only the global rate applies |
+| `tls_insecure` | No | `true` accepts any TLS certificate from the hosts of this model's `endpoint` and `local_endpoint`, for an HTTPS backend with a self-signed certificate. Every other HTTPS backend's certificate is verified, since its `api_key` is sent over that connection. Plain `http://` endpoints are unaffected |
 | `gpu_memory` | No | VRAM used by this model in MB (used for load scheduling) |
 | `format` | No | Weight format hint: `fp16`, `awq`, `gptq`, `gguf` |
 | `quantization` | No | Quantization detail: `q4_k_m`, `q8_0`, `w4a16`, etc. |

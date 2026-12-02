@@ -187,6 +187,9 @@ type Options struct {
 	// probe still runs, so recovery can be detected, but a failure is not
 	// reported as a new problem — otherwise a handled state alerts on every tick.
 	ExpectedProbeFailures map[string]bool
+	// Transport carries the probes to model backends; nil is Go's default.
+	// The daemon passes its own, which honours a model's tls_insecure.
+	Transport http.RoundTripper
 }
 
 // modelEntry mirrors the parts of models.json this audit needs.
@@ -266,7 +269,7 @@ func Run(opt Options) Report {
 	c := &checker{
 		opt:         opt,
 		client:      &http.Client{Timeout: opt.HTTPTimeout},
-		probeClient: &http.Client{Timeout: opt.ProbeTimeout},
+		probeClient: &http.Client{Timeout: opt.ProbeTimeout, Transport: opt.Transport},
 		probes:      make(map[string]ProbeResult),
 	}
 	start := time.Now()
@@ -723,6 +726,6 @@ func ProbeModel(opt Options, id string) (ProbeResult, error) {
 	if opt.ProbeTimeout <= 0 {
 		opt.ProbeTimeout = 60 * time.Second
 	}
-	c := &checker{opt: opt, probeClient: &http.Client{Timeout: opt.ProbeTimeout}}
+	c := &checker{opt: opt, probeClient: &http.Client{Timeout: opt.ProbeTimeout, Transport: opt.Transport}}
 	return c.probeModel(id, m), nil
 }

@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,7 +38,7 @@ var (
 // with connection pooling to avoid creating new connections for each request
 var streamingHttpClient = &http.Client{
 	Transport: &http.Transport{
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+		DialTLSContext: dialBackendTLS,
 		DialContext: (&net.Dialer{
 			Timeout:   30 * time.Second,
 			KeepAlive: 30 * time.Second,
@@ -79,6 +78,7 @@ func mappingFor(model *RegisteredModel) ModelMapping {
 		LocalOnly:     model.LocalOnly,
 		MaxConcurrent: model.MaxConcurrent,
 		RPM:           model.RPM,
+		TLSInsecure:   model.TLSInsecure,
 	}
 }
 
@@ -114,6 +114,10 @@ type ModelMapping struct {
 	// lasts only for the life of the process, so a model whose server was
 	// stopped on purpose came back enabled after every restart.
 	Disabled bool `json:"disabled,omitempty"`
+	// TLSInsecure accepts any certificate from this model's endpoint and
+	// local_endpoint hosts, for a backend with a self-signed one. Every other
+	// HTTPS backend's certificate is verified.
+	TLSInsecure bool `json:"tls_insecure,omitempty"`
 }
 
 // InferenceService manages the Inference client and inference handling
@@ -426,6 +430,7 @@ func (s *InferenceService) loadModelMappings() {
 	}
 	s.mappingsMu.Lock()
 	s.modelMappings = loaded
+	setInsecureTLSHosts(s.modelMappings)
 	s.mappingsMu.Unlock()
 
 	logs.GetLogger().Infof("Loaded %d model mappings from models.json", len(loaded))
@@ -460,12 +465,14 @@ func (s *InferenceService) setMapping(modelID string, m ModelMapping) {
 		s.modelMappings = make(map[string]ModelMapping)
 	}
 	s.modelMappings[modelID] = m
+	setInsecureTLSHosts(s.modelMappings)
 }
 
 func (s *InferenceService) deleteMapping(modelID string) {
 	s.mappingsMu.Lock()
 	defer s.mappingsMu.Unlock()
 	delete(s.modelMappings, modelID)
+	setInsecureTLSHosts(s.modelMappings)
 }
 
 // Start initializes and starts the Inference client
