@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -721,6 +722,52 @@ func runDaemon(cctx *cli.Context) error {
 	// cooldowns and credential expiry, read from the proxies themselves.
 	sensitiveRouter.GET("/proxy-accounts", func(c *gin.Context) {
 		c.JSON(200, inferenceService.ProxyAccounts(c.Request.Context()))
+	})
+
+	// Disabling, re-enabling and removing a proxy login. Operator only: these
+	// change which accounts serve the node's traffic. A removed login's auth
+	// file is copied under $CP_PATH/proxy-removed first.
+	proxyAdmin := router.Group("/inference/proxy-accounts", tokens.RequireRole(dashboard.RoleOperator))
+	proxyAccountError := func(c *gin.Context, err error) {
+		if errors.Is(err, computing.ErrProxyAccountNotFound) {
+			c.JSON(404, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(502, gin.H{"error": err.Error()})
+	}
+	proxyAdmin.POST("/status", func(c *gin.Context) {
+		var req struct {
+			Endpoint string `json:"endpoint"`
+			File     string `json:"file"`
+			Disabled *bool  `json:"disabled"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil || req.Disabled == nil {
+			c.JSON(400, gin.H{"error": "endpoint, file and disabled are required"})
+			return
+		}
+		if err := inferenceService.SetProxyAccountDisabled(c.Request.Context(), req.Endpoint, req.File, *req.Disabled); err != nil {
+			proxyAccountError(c, err)
+			return
+		}
+		logs.GetLogger().Infof("Proxy login %s on %s %s by operator", req.File, req.Endpoint, map[bool]string{true: "disabled", false: "enabled"}[*req.Disabled])
+		c.JSON(200, gin.H{"status": "ok"})
+	})
+	proxyAdmin.POST("/remove", func(c *gin.Context) {
+		var req struct {
+			Endpoint string `json:"endpoint"`
+			File     string `json:"file"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(400, gin.H{"error": "endpoint and file are required"})
+			return
+		}
+		backup, err := inferenceService.RemoveProxyAccount(c.Request.Context(), req.Endpoint, req.File)
+		if err != nil {
+			proxyAccountError(c, err)
+			return
+		}
+		logs.GetLogger().Infof("Proxy login %s removed from %s by operator; copy kept at %s", req.File, req.Endpoint, backup)
+		c.JSON(200, gin.H{"status": "ok", "backup": backup})
 	})
 
 	router.GET("/inference/hub/models", func(c *gin.Context) {

@@ -2,6 +2,7 @@ package computing
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -540,17 +541,35 @@ func containsString(list []string, s string) bool {
 
 // management GETs a CLIProxyAPI management route and decodes its JSON.
 func (b *BackendUsageSampler) management(ctx context.Context, url string, into any) error {
+	return b.managementRequest(ctx, http.MethodGet, url, nil, into)
+}
+
+// managementRequest calls a CLIProxyAPI management endpoint. body, when not
+// nil, is sent as JSON. into receives the JSON answer, or the raw bytes when it
+// is a *[]byte; nil discards it.
+func (b *BackendUsageSampler) managementRequest(ctx context.Context, method, url string, body, into any) error {
 	// The management key controls the proxy and its accounts. A 404 from some
 	// endpoint's /metrics is no evidence that endpoint is a proxy, so the key
 	// is never sent off this machine, whatever asked for it.
 	if !onThisMachine(url) {
 		return fmt.Errorf("not on this machine — the CLIProxyAPI management key is only sent to a proxy on loopback")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	var reader io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		reader = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, url, reader)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+b.managementKey)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	resp, err := b.client.Do(req)
 	if err != nil {
 		return fmt.Errorf("unreachable: %v", err)
@@ -559,10 +578,34 @@ func (b *BackendUsageSampler) management(ctx context.Context, url string, into a
 	switch {
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
 		return fmt.Errorf("CLIProxyAPI rejected the management key (HTTP %d)", resp.StatusCode)
+	case method != http.MethodGet && resp.StatusCode/100 != 2:
+		// A write names one thing; the proxy says why it refused it.
+		var e struct {
+			Error string `json:"error"`
+		}
+		_ = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&e)
+		if e.Error != "" {
+			return fmt.Errorf("CLIProxyAPI refused (HTTP %d): %s", resp.StatusCode, e.Error)
+		}
+		return fmt.Errorf("CLIProxyAPI refused (HTTP %d)", resp.StatusCode)
 	case resp.StatusCode == http.StatusNotFound:
 		return fmt.Errorf("no metrics endpoint and no CLIProxyAPI management API (HTTP 404)")
 	case resp.StatusCode != http.StatusOK:
 		return fmt.Errorf("CLIProxyAPI management API answered HTTP %d", resp.StatusCode)
+	}
+	switch dst := into.(type) {
+	case nil:
+		return nil
+	case *[]byte:
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, maxAuthFileBytes+1))
+		if err != nil {
+			return fmt.Errorf("unreadable CLIProxyAPI answer: %v", err)
+		}
+		if len(raw) > maxAuthFileBytes {
+			return fmt.Errorf("CLIProxyAPI answer is larger than %d bytes", maxAuthFileBytes)
+		}
+		*dst = raw
+		return nil
 	}
 	if err := json.NewDecoder(resp.Body).Decode(into); err != nil {
 		return fmt.Errorf("unreadable CLIProxyAPI usage: %v", err)
