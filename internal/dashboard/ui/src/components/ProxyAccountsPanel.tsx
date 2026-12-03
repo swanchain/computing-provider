@@ -3,7 +3,7 @@ import { Cell, Pie, PieChart, ResponsiveContainer } from 'recharts';
 import type { UsePollingResult } from '../hooks/usePolling';
 import { MAX_COLOURED_MODELS, OTHER_COLOUR, OTHER_LABEL, SERIES_COLOURS } from '../lib/modelPalette';
 import { api } from '../api/client';
-import { accountWideCooldown, isPast, pauseCause, providerName, proxyTitle } from '../lib/proxyStatus';
+import { accountWideCooldown, isPast, pastBy, pauseCause, providerName, proxyTitle } from '../lib/proxyStatus';
 import type { ModelStatus, ProxyAccount, ProxyAccountsReport, ProxyInstance, ProxyQuotaWindow } from '../types';
 
 function dateLabel(value?: string) {
@@ -134,6 +134,10 @@ function Account({ a, modelIds, endpoint, othersEnabled, onChanged }: { a: Proxy
   const [keyStatus, keyFailing] = apiKeyStatus(a);
   const status = a.disabled ? 'Switched off' : apiKey ? keyStatus : expired ? 'Check sign-in' : unavailable ? 'Temporarily unavailable' : a.status === 'active' ? 'Signed in' : a.status || 'Status unknown';
   const actions = useAccountActions(a, endpoint, othersEnabled, onChanged);
+  // Long expired: not just a token the proxy has not refreshed yet. A switched
+  // off sign-in is not refreshed at all, so its token lapsing within hours is
+  // normal; a day past it is a sign-in that has gone stale.
+  const longExpired = !apiKey && pastBy(a.expires, 24 * 3600 * 1000);
   const style = a.disabled ? 'bg-slate-800 text-slate-400' : (apiKey ? keyFailing : expired || unavailable) ? 'bg-amber-500/10 text-amber-200' : apiKey && !a.requests ? 'bg-slate-800 text-slate-300' : 'bg-emerald-500/10 text-emerald-200';
   return <li className="min-w-0 p-4 sm:p-5">
     <div className="flex flex-wrap items-start justify-between gap-3">
@@ -143,6 +147,7 @@ function Account({ a, modelIds, endpoint, othersEnabled, onChanged }: { a: Proxy
         {a.plan && <p className="mt-1 break-words text-xs text-slate-400">Plan: {a.plan.replace(/_/g, ' ')}</p>}
       </div>
       <div className="flex items-center gap-3">
+        {longExpired && <span className="rounded-full bg-amber-500/10 px-3 py-1 text-xs font-medium text-amber-200" title={'Access token expired ' + dateLabel(a.expires)}>⚠ Expired</span>}
         <span className={'rounded-full px-3 py-1 text-xs font-medium ' + style}>{status}</span>
         {actions.file && <AccountSwitch on={!a.disabled} busy={actions.busy === 'status'} label={`${providerName(a.provider)} ${a.account}`} onToggle={actions.toggle} />}
       </div>
@@ -169,6 +174,7 @@ function Account({ a, modelIds, endpoint, othersEnabled, onChanged }: { a: Proxy
         })}
       </ul>
     </div>}
+    {longExpired && a.disabled && <p className="mt-3 text-sm text-amber-200">Access token expired {dateLabel(a.expires)}. Switching it on makes the proxy try to renew it; if that fails, sign in again or remove it.</p>}
     {expired && !a.disabled && <p className="mt-3 text-sm text-amber-200">Stored access token has expired. Check whether automatic renewal is working; sign in again if requests fail.</p>}
     <details className="mt-3 text-sm text-slate-400">
       <summary className="min-h-10 cursor-pointer py-2 focus-visible:outline focus-visible:outline-sky-400">Account details</summary>
