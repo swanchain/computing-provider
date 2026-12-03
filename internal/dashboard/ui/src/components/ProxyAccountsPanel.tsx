@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Cell, Pie, PieChart, ResponsiveContainer } from 'recharts';
 import type { UsePollingResult } from '../hooks/usePolling';
 import { MAX_COLOURED_MODELS, OTHER_COLOUR, OTHER_LABEL, SERIES_COLOURS } from '../lib/modelPalette';
+import { api } from '../api/client';
 import { accountWideCooldown, isPast, pauseCause, providerName, proxyTitle } from '../lib/proxyStatus';
 import type { ModelStatus, ProxyAccount, ProxyAccountsReport, ProxyInstance, ProxyQuotaWindow } from '../types';
 
@@ -79,7 +80,44 @@ function apiKeyStatus(a: ProxyAccount): [string, boolean] {
   return ['Serving', false];
 }
 
-function Account({ a, modelIds }: { a: ProxyAccount; modelIds: string[] }) {
+// Disable, re-enable or remove one sign-in. The proxy is changed directly, so
+// each action asks first and says what it leaves the proxy with.
+function AccountActions({ a, endpoint, othersEnabled, onChanged }: { a: ProxyAccount; endpoint: string; othersEnabled: number; onChanged: () => void }) {
+  const [busy, setBusy] = useState<'' | 'status' | 'remove'>('');
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  if (!a.file) return null;
+  const file = a.file;
+  const who = `${providerName(a.provider)} sign-in ${a.account}`;
+  const lastOne = !a.disabled && othersEnabled === 0
+    ? `\n\nThis is the last enabled ${providerName(a.provider)} account on this proxy. Requests for its models will fail until another account is enabled.`
+    : '';
+  const run = async (kind: 'status' | 'remove', action: () => Promise<string>) => {
+    setBusy(kind); setError(''); setNotice('');
+    try { setNotice(await action()); onChanged(); }
+    catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    finally { setBusy(''); }
+  };
+  const toggle = () => {
+    if (!a.disabled && !window.confirm(`Disable the ${who}? The proxy stops using it; you can enable it again here.${lastOne}`)) return;
+    void run('status', async () => { await api.setProxyAccountDisabled(endpoint, file, !a.disabled); return a.disabled ? 'Enabled.' : 'Disabled.'; });
+  };
+  const remove = () => {
+    if (!window.confirm(`Remove the ${who} from this proxy? Its auth file is copied to proxy-removed/ in the node's config directory first; putting it back needs that copy or a new sign-in.${lastOne}`)) return;
+    void run('remove', async () => { const r = await api.removeProxyAccount(endpoint, file); return 'Removed. Copy kept at ' + r.backup; });
+  };
+  const btn = 'min-h-10 rounded-lg border px-3 text-sm focus-visible:outline focus-visible:outline-sky-400 disabled:opacity-50';
+  return <div className="mt-3">
+    <div className="flex flex-wrap gap-2">
+      <button type="button" onClick={toggle} disabled={!!busy} className={btn + ' border-slate-700 text-slate-200 hover:bg-slate-800'}>{busy === 'status' ? (a.disabled ? 'Enabling…' : 'Disabling…') : a.disabled ? 'Enable' : 'Disable'}</button>
+      <button type="button" onClick={remove} disabled={!!busy} className={btn + ' border-red-900/70 text-red-200 hover:bg-red-950/40'}>{busy === 'remove' ? 'Removing…' : 'Remove'}</button>
+    </div>
+    {error && <p role="alert" className="mt-2 break-words text-sm text-amber-200">{error}</p>}
+    {notice && <p role="status" className="mt-2 break-all text-sm text-emerald-200">{notice}</p>}
+  </div>;
+}
+
+function Account({ a, modelIds, endpoint, othersEnabled, onChanged }: { a: ProxyAccount; modelIds: string[]; endpoint: string; othersEnabled: number; onChanged: () => void }) {
   const apiKey = a.kind === 'api_key';
   const expired = isPast(a.expires);
   const unavailable = accountWideCooldown(a);
@@ -131,6 +169,7 @@ function Account({ a, modelIds }: { a: ProxyAccount; modelIds: string[] }) {
         {a.status_message && <p className="break-words">{a.status_message}</p>}
       </div>
     </details>
+    <AccountActions a={a} endpoint={endpoint} othersEnabled={othersEnabled} onChanged={onChanged} />
   </li>;
 }
 
@@ -174,12 +213,13 @@ function RequestSplit({ inst }: { inst: ProxyInstance }) {
   </div>;
 }
 
-function Instance({ inst }: { inst: ProxyInstance }) {
+function Instance({ inst, onChanged }: { inst: ProxyInstance; onChanged: () => void }) {
   const hub = inst.roles.includes('hub');
   const local = inst.roles.includes('local');
   const title = proxyTitle(inst);
   const enabled = inst.accounts.filter((a) => !a.disabled);
   const disabled = inst.accounts.filter((a) => a.disabled);
+  const othersEnabled = (a: ProxyAccount) => enabled.filter((o) => o !== a && o.provider === a.provider).length;
   return <section className="min-w-0 overflow-hidden rounded-xl border border-slate-700 bg-slate-900/60">
     <div className="border-b border-slate-800 bg-slate-800/40 p-4 sm:p-5">
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
@@ -196,10 +236,10 @@ function Instance({ inst }: { inst: ProxyInstance }) {
       {!inst.accounts.length && <p className="p-5 text-sm text-amber-200">No accounts configured. Requests through this proxy will fail.</p>}
       {!!inst.accounts.length && !enabled.length && <p className="p-5 text-sm text-amber-200">All accounts are disabled. This proxy cannot serve requests.</p>}
       <RequestSplit inst={inst} />
-      <ul className="divide-y divide-slate-800">{enabled.map((a) => <Account key={a.provider + ':' + a.account} a={a} modelIds={inst.models} />)}</ul>
+      <ul className="divide-y divide-slate-800">{enabled.map((a) => <Account key={a.provider + ':' + (a.file ?? a.account)} a={a} modelIds={inst.models} endpoint={inst.endpoint} othersEnabled={othersEnabled(a)} onChanged={onChanged} />)}</ul>
       {!!disabled.length && <details className="border-t border-slate-800">
         <summary className="min-h-11 cursor-pointer px-5 py-3 text-sm text-slate-400">{disabled.length} disabled account{disabled.length === 1 ? '' : 's'}</summary>
-        <ul>{disabled.map((a) => <Account key={a.provider + ':' + a.account} a={a} modelIds={inst.models} />)}</ul>
+        <ul>{disabled.map((a) => <Account key={a.provider + ':' + (a.file ?? a.account)} a={a} modelIds={inst.models} endpoint={inst.endpoint} othersEnabled={othersEnabled(a)} onChanged={onChanged} />)}</ul>
       </details>}
     </>}
   </section>;
@@ -324,7 +364,7 @@ export function ProxyAccountsPanel({ report }: { report: UsePollingResult<ProxyA
     {loading && !data ? <p role="status" className="text-slate-400">Loading accounts…</p> : data?.note ? <p className="text-sm text-slate-400">{data.note}</p> : data && !instances.length ? <p className="text-slate-400">No subscription proxies configured.</p> : <>
       <ProxyUsageCharts instances={instances} />
       <h3 className="pt-2 text-base font-semibold text-white">Accounts</h3>
-      <div className={`grid items-start gap-5 ${instances.length > 1 ? 'lg:grid-cols-2' : ''}`}>{instances.map((inst) => <Instance key={inst.endpoint} inst={inst} />)}</div>
+      <div className={`grid items-start gap-5 ${instances.length > 1 ? 'lg:grid-cols-2' : ''}`}>{instances.map((inst) => <Instance key={inst.endpoint} inst={inst} onChanged={() => void refetch()} />)}</div>
     </>}
   </div>;
 }

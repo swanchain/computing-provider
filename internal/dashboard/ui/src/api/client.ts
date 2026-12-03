@@ -134,6 +134,10 @@ export const api = {
 
   // The accounts behind each CLIProxyAPI instance
   getProxyAccounts: () => fetchJson<ProxyAccountsReport>('/proxy-accounts'),
+  setProxyAccountDisabled: (endpoint: string, file: string, disabled: boolean) =>
+    postJson<{ status: string }>('/proxy-accounts/status', { endpoint, file, disabled }),
+  removeProxyAccount: (endpoint: string, file: string) =>
+    postJson<{ status: string; backup: string }>('/proxy-accounts/remove', { endpoint, file }),
 
   // Traffic as source -> model -> backend links over a window
   getRoutes: (window: string) => fetchJson<RouteMap>(`/routes?window=${window}`),

@@ -518,6 +518,8 @@ export interface ProxyCredentialRequests {
 
 export interface ProxyAccount {
   account: string;
+  /** The login's auth file name in the proxy; what disable, enable and remove name. Absent for an API key and on older nodes. */
+  file?: string;
   provider?: string;
   /** "login" for a subscription sign-in, "api_key" for a per-token key in the proxy's config. Absent on older nodes. */
   kind?: 'login' | 'api_key';

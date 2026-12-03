@@ -43,7 +43,10 @@ type ProxyCooldown struct {
 
 // ProxyAccount is one credential in an instance.
 type ProxyAccount struct {
-	Account  string `json:"account"`
+	Account string `json:"account"`
+	// File is the login's auth file name in the proxy, which is what the
+	// disable, enable and remove actions name. Empty for an API key.
+	File     string `json:"file,omitempty"`
 	Provider string `json:"provider,omitempty"`
 	// Kind is "login" for a subscription sign-in (an auth file) or "api_key"
 	// for a key in the proxy's config, which is billed per token.
@@ -283,7 +286,7 @@ func (s *InferenceService) ProxyAccounts(ctx context.Context) ProxyAccountsRepor
 				Account: f.Account, Provider: f.Provider, Status: f.Status, StatusMessage: f.StatusMessage,
 				Disabled: f.Disabled, Unavailable: f.Unavailable, Success: f.Success, Failed: f.Failed,
 				Windows: quotaWindows(f.Quota.Signals), QuotaObservedAt: f.Quota.ObservedAt, Cooldowns: []ProxyCooldown{},
-				Kind: "login", Priority: f.Priority, Requests: credentialRequests(tallies, f.AuthIndex, now),
+				Kind: "login", File: f.Name, Priority: f.Priority, Requests: credentialRequests(tallies, f.AuthIndex, now),
 			}
 			if a.Account == "" {
 				a.Account = f.Email
