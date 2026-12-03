@@ -3,6 +3,7 @@ package computing
 import (
 	"fmt"
 	"math"
+	"strings"
 
 	"github.com/filswan/go-mcs-sdk/mcs/api/common/logs"
 	"github.com/swanchain/computing-provider-v2/internal/runtime"
@@ -128,4 +129,30 @@ func (s *InferenceService) ModelCapacities() map[string]int {
 		out[model.ID] = s.concurrencyLimiter.ModelCapacity(model.ID)
 	}
 	return out
+}
+
+// SetModelPlacement moves a model between the hub and the local gateway. A
+// local-only model is never registered and serves only the gateway; any other
+// is registered once ready. The change is written to models.json (and
+// config.toml's Models list) and applied by reloading it, which is the path a
+// hand edit takes too, so the registration that follows is the usual one.
+func (s *InferenceService) SetModelPlacement(modelID string, localOnly bool) error {
+	if s.registry == nil {
+		return fmt.Errorf("registry not initialized")
+	}
+	m, ok := s.registry.GetModel(modelID)
+	if !ok {
+		return fmt.Errorf("model %s not found", modelID)
+	}
+	var saveErr error
+	if m.LocalOnly != localOnly {
+		saveErr = runtime.SetModelLocalOnly(s.registry.configPath, modelID, localOnly)
+		if saveErr != nil && !strings.HasPrefix(saveErr.Error(), "models.json updated") {
+			return saveErr
+		}
+	}
+	if err := s.registry.ReloadConfig(); err != nil {
+		return err
+	}
+	return saveErr
 }

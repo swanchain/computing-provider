@@ -25,6 +25,7 @@ import { ModelsPanel } from './components/ModelsPanel';
 import { HubModelsTable } from './components/HubModelsTable';
 import { HubModelsPanel } from './components/HubModelsPanel';
 import { ProxyAccountsPanel, ProxyRoutingPanel } from './components/ProxyAccountsPanel';
+import { ModelPlacementBoard } from './components/ModelPlacementBoard';
 import { OverviewAttention } from './components/OverviewAttention';
 import { RequestManagementPanel } from './components/RequestManagementPanel';
 import { ConnectionStatus } from './components/ConnectionStatus';
@@ -82,6 +83,7 @@ function App() {
     loading: statusLoading,
     refreshing: statusRefreshing,
     lastUpdated: statusLastUpdated,
+    refetch: refetchStatus,
   } = usePolling(useCallback(() => api.getStatus(), []), POLL_INTERVAL);
 
   const {
@@ -404,6 +406,7 @@ function App() {
               </div>
             </div>
             <ProxyAccountsPanel report={proxyReport} />
+            {models && <ModelPlacementBoard models={models.models} registered={status?.registered_models} onChanged={() => { void refetchModels(); void refetchStatus(); }} />}
             {modelsError && <p role="status" className="text-sm text-amber-200">Model routes could not be refreshed.{models ? ' Showing previous routes.' : ''}</p>}
             {models ? <ProxyRoutingPanel models={models.models} /> : <p className="text-sm text-slate-400">{modelsLoading ? 'Loading model routes…' : 'Model routes unavailable.'}</p>}
           </section>

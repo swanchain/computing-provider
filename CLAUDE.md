@@ -791,7 +791,8 @@ after a models.json reload, which sends every ready model and ignores
 config.toml), a hub inference or warmup request for it is refused with 404,
 the health checker does not check it at all (it is `ready` once configured),
 and the self-check ignores it. Leaving a model out of config.toml is not enough on its own — the
-first hot reload registers it.
+first hot reload registers it. The dashboard's "Hub or local only" board sets the flag and keeps config.toml in step;
+`SyncConfigModels` (run by `models serve`/`stop`) leaves local-only models out of that list.
 
 **Direct usage.** Anything that still calls a model server directly can only
 be seen in the server's own counters, so the daemon samples each endpoint's
@@ -985,6 +986,7 @@ one, and because the daemon is a separate process that can come up later with
 - `GET /models/:model_id/metrics` — per-model detailed metrics
 - `GET /health` — all models health
 - `GET /proxy-accounts` (viewer or control token) — each CLIProxyAPI instance among the models' endpoints and local_endpoints (needs `CLIProxyManagementKey`): its role (`hub` / `local`), accounts with plan, status, usage windows (percent used and reset, as the upstream last reported them), cooldowns and stored-token expiry, and 24h tokens from its usage counters. API keys in the proxy's config (`claude-api-key`, `codex-api-key`) are listed beside the sign-ins, masked to their last four characters, with each credential's routing priority and the requests counted for it from the usage queue by `auth_index` — the dashboard uses these to show whether one provider's credentials are balanced (same priority, round-robin) or overflow
+- `POST /models/:model_id/placement` (`{"local_only": bool}`) — move a model between the hub and the local gateway, the Proxies view's "Hub or local only" board (drag, or each card's button). Operator token only. Sets or clears `local_only` in the model's models.json entry (merged, other fields kept), adds the model to or drops it from config.toml's `[Inference] Models`, then reloads models.json so registration follows as it would after a hand edit
 - `POST /proxy-accounts/status` (`{"endpoint","file","disabled"}`) and `POST /proxy-accounts/remove` (`{"endpoint","file"}`) — disable, re-enable or remove one sign-in on a CLIProxyAPI instance, the Proxies view's buttons. Operator token only. Limited to proxies a configured model uses, on loopback, and to logins that proxy lists. Remove first copies the auth file to `$CP_PATH/proxy-removed/<host_port>/` (0600) and removes nothing if the copy fails; restore by uploading that copy back to the proxy or putting it in its auth dir
 - `GET /routes?window=15m` — traffic over a window (`5m`, `15m`, `1h`, `6h`, `24h`) as source → model → backend links with request, failure, latency and token totals and the newest error, plus every configured backend's state; a backend with no traffic is still listed. Rows without a recorded backend (probes, older rows) are put on the model's configured endpoint, except hub requests for a local-only model and requests recorded as not forwarded. Links with source `direct` are work a backend's own counters show that never passed through the node (the same derivation as direct usage, per counter): output tokens and a lower-bound input figure, with no request count, latency or error, since none was observed. The dashboard's Routing view draws it, with direct links dotted.
 - `POST /models/:model_id/enable` — enable a model

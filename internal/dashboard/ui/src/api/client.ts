@@ -134,6 +134,8 @@ export const api = {
 
   // The accounts behind each CLIProxyAPI instance
   getProxyAccounts: () => fetchJson<ProxyAccountsReport>('/proxy-accounts'),
+  setModelPlacement: (id: string, localOnly: boolean) =>
+    postJson<{ status: string }>(`/models/${modelPath(id)}/placement`, { local_only: localOnly }),
   setProxyAccountDisabled: (endpoint: string, file: string, disabled: boolean) =>
     postJson<{ status: string }>('/proxy-accounts/status', { endpoint, file, disabled }),
   removeProxyAccount: (endpoint: string, file: string) =>

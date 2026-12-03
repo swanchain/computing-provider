@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -23,7 +24,8 @@ var (
 )
 
 // SyncConfigModels rewrites the Models list under [Inference] in config.toml so
-// it names exactly the models in models.json.
+// it names exactly the models in models.json that may be registered: every
+// entry except the local-only ones.
 //
 // The two files disagreeing is what the self-check reports as "config/models.json
 // agreement". models.json is the file that actually drives routing — the daemon
@@ -47,7 +49,15 @@ func SyncConfigModels(cpRepoPath string) error {
 		return err
 	}
 	ids := make([]string, 0, len(models))
-	for id := range models {
+	for id, raw := range models {
+		// A local-only model is never registered, so it does not belong on
+		// the list the first registration after a restart sends.
+		var e struct {
+			LocalOnly bool `json:"local_only"`
+		}
+		if json.Unmarshal(raw, &e) == nil && e.LocalOnly {
+			continue
+		}
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
