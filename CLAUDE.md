@@ -242,6 +242,12 @@ deduplicating per endpoint.
 Raise `DeepCheckEvery`, or set it to `-1`, when a model is backed by a metered
 upstream rather than a local GPU.
 
+A model the checker marked unhealthy returns to service only after
+`HealthyThreshold` (default 2) probes pass in a row, and stays unhealthy — not
+degraded, which is routable — while it gets them; one success used to restore
+it, so a crash-looping backend flapped in and out of registration. A model that
+was never unhealthy is ready on its first success.
+
 **ModelRegistry** uses callback pattern (`onModelAdded`, `onModelRemoved`, `onHealthUpdate`) to notify InferenceService of changes.
 
 **Dashboard:** `internal/dashboard/` — embedded React/Vite frontend served by Go (port 3060). Proxies API requests to the main provider.

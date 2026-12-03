@@ -52,10 +52,13 @@ type ModelStatus struct {
 	LatencyMs        float64     `json:"latency_ms"`
 	AvgLatencyMs     float64     `json:"avg_latency_ms"`
 	ConsecutiveFails int         `json:"consecutive_fails"`
-	TotalChecks      int64       `json:"total_checks"`
-	TotalSuccesses   int64       `json:"total_successes"`
-	TotalFailures    int64       `json:"total_failures"`
-	CircuitOpen      bool        `json:"circuit_open"`
+	// ConsecutiveSuccesses counts passing probes in a row. An unhealthy model
+	// returns to service only once it reaches HealthyThreshold.
+	ConsecutiveSuccesses int   `json:"consecutive_successes"`
+	TotalChecks          int64 `json:"total_checks"`
+	TotalSuccesses       int64 `json:"total_successes"`
+	TotalFailures        int64 `json:"total_failures"`
+	CircuitOpen          bool  `json:"circuit_open"`
 
 	// Engine-probe results are tracked separately from the cheap probe so an
 	// operator can tell "the engine cannot serve" from "the HTTP server is
@@ -741,6 +744,7 @@ func (h *ModelHealthChecker) applyProbeResult(modelID, endpoint string, probeErr
 	if probeErr != nil {
 		status.TotalFailures++
 		status.ConsecutiveFails++
+		status.ConsecutiveSuccesses = 0
 		status.LastError = probeErr.Error()
 
 		// A confirmed engine failure is authoritative on its own: the HTTP
@@ -782,6 +786,7 @@ func (h *ModelHealthChecker) applyProbeResult(modelID, endpoint string, probeErr
 		// passing engine probe clears it.
 		if h.deepFails[modelID] >= h.config.UnhealthyThreshold {
 			status.ConsecutiveFails = 0
+			status.ConsecutiveSuccesses = 0
 			status.Health = ModelHealthUnhealthy
 			status.CircuitOpen = true
 			status.HealthString = status.Health.String()
@@ -791,20 +796,23 @@ func (h *ModelHealthChecker) applyProbeResult(modelID, endpoint string, probeErr
 			return
 		}
 
-		// Recovery logic
-		if status.Health == ModelHealthUnhealthy {
-			// In recovery phase, need consecutive successes
-			if status.ConsecutiveFails == 0 {
-				// This means we had a success before, track consecutive successes
-				status.Health = ModelHealthDegraded
-			}
-		}
-
 		status.ConsecutiveFails = 0
-		status.CircuitOpen = false
+		status.ConsecutiveSuccesses++
 
-		if status.Health != ModelHealthHealthy {
+		// An unhealthy model stays out of service until HealthyThreshold
+		// probes pass in a row. One success used to restore it, so a backend
+		// that crash-loops — answering now and then between failures — was
+		// deregistered and re-registered over and over, taking traffic on
+		// every upswing. It stays Unhealthy rather than Degraded while it
+		// recovers, because Degraded is routable. A model that was never
+		// unhealthy (just configured, or degraded below the failure
+		// threshold) is unaffected and is healthy on its first success.
+		if status.Health == ModelHealthUnhealthy && status.ConsecutiveSuccesses < h.config.HealthyThreshold {
+			logs.GetLogger().Infof("Model %s passed %d/%d health checks needed to recover",
+				modelID, status.ConsecutiveSuccesses, h.config.HealthyThreshold)
+		} else {
 			status.Health = ModelHealthHealthy
+			status.CircuitOpen = false
 		}
 	}
 
