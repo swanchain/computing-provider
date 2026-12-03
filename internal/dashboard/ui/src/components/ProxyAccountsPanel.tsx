@@ -80,17 +80,17 @@ function apiKeyStatus(a: ProxyAccount): [string, boolean] {
   return ['Serving', false];
 }
 
-// Disable, re-enable or remove one sign-in. The proxy is changed directly, so
-// each action asks first and says what it leaves the proxy with.
-function AccountActions({ a, endpoint, othersEnabled, onChanged }: { a: ProxyAccount; endpoint: string; othersEnabled: number; onChanged: () => void }) {
+// Switching a sign-in on or off, and removing it. The proxy is changed
+// directly: turning one off or removing it asks first and says what it leaves
+// the proxy with; turning one back on does not need asking.
+function useAccountActions(a: ProxyAccount, endpoint: string, othersEnabled: number, onChanged: () => void) {
   const [busy, setBusy] = useState<'' | 'status' | 'remove'>('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  if (!a.file) return null;
   const file = a.file;
   const who = `${providerName(a.provider)} sign-in ${a.account}`;
   const lastOne = !a.disabled && othersEnabled === 0
-    ? `\n\nThis is the last enabled ${providerName(a.provider)} account on this proxy. Requests for its models will fail until another account is enabled.`
+    ? `\n\nThis is the last enabled ${providerName(a.provider)} account on this proxy. Requests for its models will fail until another account is switched on.`
     : '';
   const run = async (kind: 'status' | 'remove', action: () => Promise<string>) => {
     setBusy(kind); setError(''); setNotice('');
@@ -99,22 +99,29 @@ function AccountActions({ a, endpoint, othersEnabled, onChanged }: { a: ProxyAcc
     finally { setBusy(''); }
   };
   const toggle = () => {
-    if (!a.disabled && !window.confirm(`Disable the ${who}? The proxy stops using it; you can enable it again here.${lastOne}`)) return;
-    void run('status', async () => { await api.setProxyAccountDisabled(endpoint, file, !a.disabled); return a.disabled ? 'Enabled.' : 'Disabled.'; });
+    if (!file || busy) return;
+    if (!a.disabled && !window.confirm(`Switch off the ${who}? The proxy stops using it until you switch it back on.${lastOne}`)) return;
+    void run('status', async () => { await api.setProxyAccountDisabled(endpoint, file, !a.disabled); return ''; });
   };
   const remove = () => {
-    if (!window.confirm(`Remove the ${who} from this proxy? Its auth file is copied to proxy-removed/ in the node's config directory first; putting it back needs that copy or a new sign-in.${lastOne}`)) return;
+    if (!file || busy) return;
+    if (!window.confirm(`Remove the ${who} from this proxy? Its auth file is copied to proxy-removed/ in the node's config directory first; putting it back needs that copy or a new sign-in. To stop using it for now, switch it off instead.${lastOne}`)) return;
     void run('remove', async () => { const r = await api.removeProxyAccount(endpoint, file); return 'Removed. Copy kept at ' + r.backup; });
   };
-  const btn = 'min-h-10 rounded-lg border px-3 text-sm focus-visible:outline focus-visible:outline-sky-400 disabled:opacity-50';
-  return <div className="mt-3">
-    <div className="flex flex-wrap gap-2">
-      <button type="button" onClick={toggle} disabled={!!busy} className={btn + ' border-slate-700 text-slate-200 hover:bg-slate-800'}>{busy === 'status' ? (a.disabled ? 'Enabling…' : 'Disabling…') : a.disabled ? 'Enable' : 'Disable'}</button>
-      <button type="button" onClick={remove} disabled={!!busy} className={btn + ' border-red-900/70 text-red-200 hover:bg-red-950/40'}>{busy === 'remove' ? 'Removing…' : 'Remove'}</button>
-    </div>
-    {error && <p role="alert" className="mt-2 break-words text-sm text-amber-200">{error}</p>}
-    {notice && <p role="status" className="mt-2 break-all text-sm text-emerald-200">{notice}</p>}
-  </div>;
+  return { file, busy, error, notice, toggle, remove };
+}
+
+// An on/off switch. While a change is in flight it shows the state being
+// switched to, so the control does not snap back before the next refresh.
+function AccountSwitch({ on, busy, label, onToggle }: { on: boolean; busy: boolean; label: string; onToggle: () => void }) {
+  const shown = busy ? !on : on;
+  return <button type="button" role="switch" aria-checked={shown} aria-label={label} title={shown ? 'On — click to switch off' : 'Off — click to switch on'} onClick={onToggle} disabled={busy}
+    className="inline-flex min-h-10 items-center gap-2 rounded-full focus-visible:outline focus-visible:outline-sky-400 disabled:cursor-wait">
+    <span className={'relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ' + (shown ? 'bg-emerald-500' : 'bg-slate-600') + (busy ? ' opacity-60' : '')}>
+      <span className={'inline-block h-5 w-5 rounded-full bg-white shadow transition-transform ' + (shown ? 'translate-x-5' : 'translate-x-0.5')} />
+    </span>
+    <span className="w-7 text-left text-xs font-medium text-slate-300">{shown ? 'On' : 'Off'}</span>
+  </button>;
 }
 
 function Account({ a, modelIds, endpoint, othersEnabled, onChanged }: { a: ProxyAccount; modelIds: string[]; endpoint: string; othersEnabled: number; onChanged: () => void }) {
@@ -125,7 +132,8 @@ function Account({ a, modelIds, endpoint, othersEnabled, onChanged }: { a: Proxy
   const claude = a.provider === 'claude' || a.provider === 'anthropic';
   const stale = quotaStale(a.quota_observed_at);
   const [keyStatus, keyFailing] = apiKeyStatus(a);
-  const status = a.disabled ? 'Disabled' : apiKey ? keyStatus : expired ? 'Check sign-in' : unavailable ? 'Temporarily unavailable' : a.status === 'active' ? 'Signed in' : a.status || 'Status unknown';
+  const status = a.disabled ? 'Switched off' : apiKey ? keyStatus : expired ? 'Check sign-in' : unavailable ? 'Temporarily unavailable' : a.status === 'active' ? 'Signed in' : a.status || 'Status unknown';
+  const actions = useAccountActions(a, endpoint, othersEnabled, onChanged);
   const style = a.disabled ? 'bg-slate-800 text-slate-400' : (apiKey ? keyFailing : expired || unavailable) ? 'bg-amber-500/10 text-amber-200' : apiKey && !a.requests ? 'bg-slate-800 text-slate-300' : 'bg-emerald-500/10 text-emerald-200';
   return <li className="min-w-0 p-4 sm:p-5">
     <div className="flex flex-wrap items-start justify-between gap-3">
@@ -134,7 +142,10 @@ function Account({ a, modelIds, endpoint, othersEnabled, onChanged }: { a: Proxy
         <p className="mt-1 break-all text-sm text-slate-300">{a.account}</p>
         {a.plan && <p className="mt-1 break-words text-xs text-slate-400">Plan: {a.plan.replace(/_/g, ' ')}</p>}
       </div>
-      <span className={'rounded-full px-3 py-1 text-xs font-medium ' + style}>{status}</span>
+      <div className="flex items-center gap-3">
+        <span className={'rounded-full px-3 py-1 text-xs font-medium ' + style}>{status}</span>
+        {actions.file && <AccountSwitch on={!a.disabled} busy={actions.busy === 'status'} label={`${providerName(a.provider)} ${a.account}`} onToggle={actions.toggle} />}
+      </div>
     </div>
     {!a.disabled && apiKey && <div className="mt-4 text-sm leading-6 text-slate-400">
       <p>Billed per token, not against a subscription limit.{claude && <> <a className="text-sky-300 underline underline-offset-4" href="https://console.anthropic.com/usage" target="_blank" rel="noreferrer">View usage in Claude Console ↗</a></>}</p>
@@ -164,12 +175,17 @@ function Account({ a, modelIds, endpoint, othersEnabled, onChanged }: { a: Proxy
       <div className="space-y-2 border-t border-slate-800 pt-3">
         {apiKey ? <p>{(a.requests?.success ?? 0).toLocaleString()} successful / {(a.requests?.failed ?? 0).toLocaleString()} failed requests · since this node started counting</p>
           : <p>{a.success.toLocaleString()} successful / {a.failed.toLocaleString()} failed requests · since proxy restart</p>}
+        {a.file && <p className="break-all">Auth file <span className="font-mono text-xs text-slate-300">{a.file}</span></p>}
         {a.priority !== undefined && <p>Routing priority {a.priority}</p>}
         {a.expires && !a.disabled && <p>Access token {expired ? 'expired' : 'expires'} {dateLabel(a.expires)}. Automatic renewal is handled by the proxy.</p>}
         {a.status_message && <p className="break-words">{a.status_message}</p>}
       </div>
     </details>
-    <AccountActions a={a} endpoint={endpoint} othersEnabled={othersEnabled} onChanged={onChanged} />
+    {actions.file && <div className="mt-3">
+      <button type="button" onClick={actions.remove} disabled={!!actions.busy} className="min-h-10 rounded-lg border border-red-900/70 px-3 text-sm text-red-200 hover:bg-red-950/40 focus-visible:outline focus-visible:outline-sky-400 disabled:opacity-50">{actions.busy === 'remove' ? 'Removing…' : 'Remove'}</button>
+      {actions.error && <p role="alert" className="mt-2 break-words text-sm text-amber-200">{actions.error}</p>}
+      {actions.notice && <p role="status" className="mt-2 break-all text-sm text-emerald-200">{actions.notice}</p>}
+    </div>}
   </li>;
 }
 
@@ -237,10 +253,10 @@ function Instance({ inst, onChanged }: { inst: ProxyInstance; onChanged: () => v
       {!!inst.accounts.length && !enabled.length && <p className="p-5 text-sm text-amber-200">All accounts are disabled. This proxy cannot serve requests.</p>}
       <RequestSplit inst={inst} />
       <ul className="divide-y divide-slate-800">{enabled.map((a) => <Account key={a.provider + ':' + (a.file ?? a.account)} a={a} modelIds={inst.models} endpoint={inst.endpoint} othersEnabled={othersEnabled(a)} onChanged={onChanged} />)}</ul>
-      {!!disabled.length && <details className="border-t border-slate-800">
-        <summary className="min-h-11 cursor-pointer px-5 py-3 text-sm text-slate-400">{disabled.length} disabled account{disabled.length === 1 ? '' : 's'}</summary>
-        <ul>{disabled.map((a) => <Account key={a.provider + ':' + (a.file ?? a.account)} a={a} modelIds={inst.models} endpoint={inst.endpoint} othersEnabled={othersEnabled(a)} onChanged={onChanged} />)}</ul>
-      </details>}
+      {!!disabled.length && <div className="border-t border-slate-800">
+        <p className="px-5 pt-3 text-xs font-medium uppercase tracking-wide text-slate-500">Switched off · {disabled.length}</p>
+        <ul className="divide-y divide-slate-800 bg-slate-950/30">{disabled.map((a) => <Account key={a.provider + ':' + (a.file ?? a.account)} a={a} modelIds={inst.models} endpoint={inst.endpoint} othersEnabled={othersEnabled(a)} onChanged={onChanged} />)}</ul>
+      </div>}
     </>}
   </section>;
 }
