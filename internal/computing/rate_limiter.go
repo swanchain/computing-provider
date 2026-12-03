@@ -1,6 +1,7 @@
 package computing
 
 import (
+	"math"
 	"runtime/debug"
 	"sync"
 	"time"
@@ -11,23 +12,23 @@ import (
 // RateLimiterConfig configures the rate limiter
 type RateLimiterConfig struct {
 	// Token bucket settings
-	TokensPerSecond float64       // Rate of token replenishment
-	BurstSize       int           // Maximum burst capacity
+	TokensPerSecond float64 // Rate of token replenishment
+	BurstSize       int     // Maximum burst capacity
 
 	// Adaptive rate limiting
-	EnableAdaptive      bool    // Enable GPU-aware rate limiting
-	GPUThresholdHigh    float64 // GPU utilization above which to reduce rate
-	GPUThresholdLow     float64 // GPU utilization below which to increase rate
-	AdaptiveMinRate     float64 // Minimum tokens per second when adapting
-	AdaptiveMaxRate     float64 // Maximum tokens per second when adapting
-	AdaptiveAdjustment  float64 // Rate adjustment factor per interval
+	EnableAdaptive     bool    // Enable GPU-aware rate limiting
+	GPUThresholdHigh   float64 // GPU utilization above which to reduce rate
+	GPUThresholdLow    float64 // GPU utilization below which to increase rate
+	AdaptiveMinRate    float64 // Minimum tokens per second when adapting
+	AdaptiveMaxRate    float64 // Maximum tokens per second when adapting
+	AdaptiveAdjustment float64 // Rate adjustment factor per interval
 }
 
 // DefaultRateLimiterConfig returns sensible defaults
 func DefaultRateLimiterConfig() RateLimiterConfig {
 	return RateLimiterConfig{
-		TokensPerSecond:    100,   // 100 requests per second
-		BurstSize:          50,    // Allow burst of 50 requests
+		TokensPerSecond:    100, // 100 requests per second
+		BurstSize:          50,  // Allow burst of 50 requests
 		EnableAdaptive:     true,
 		GPUThresholdHigh:   80.0,  // Reduce rate above 80% GPU utilization
 		GPUThresholdLow:    50.0,  // Increase rate below 50% GPU utilization
@@ -49,12 +50,12 @@ type RateLimiterMetrics struct {
 
 // TokenBucket implements a token bucket rate limiter
 type TokenBucket struct {
-	mu            sync.Mutex
-	tokens        float64
-	maxTokens     float64
-	refillRate    float64 // tokens per second
-	lastRefill    time.Time
-	totalAllowed  int64
+	mu             sync.Mutex
+	tokens         float64
+	maxTokens      float64
+	refillRate     float64 // tokens per second
+	lastRefill     time.Time
+	totalAllowed   int64
 	totalThrottled int64
 }
 
@@ -83,6 +84,15 @@ func (tb *TokenBucket) Allow() bool {
 
 	tb.totalThrottled++
 	return false
+}
+
+// refund returns a token taken by Allow for a request that was refused
+// elsewhere, so it is not counted as allowed either.
+func (tb *TokenBucket) refund() {
+	tb.mu.Lock()
+	defer tb.mu.Unlock()
+	tb.tokens = math.Min(tb.tokens+1, tb.maxTokens)
+	tb.totalAllowed--
 }
 
 // refill adds tokens based on elapsed time
@@ -114,13 +124,13 @@ func (tb *TokenBucket) GetStats() (tokens float64, rate float64, allowed, thrott
 
 // RateLimiter provides rate limiting with optional adaptive adjustment
 type RateLimiter struct {
-	mu             sync.RWMutex
-	config         RateLimiterConfig
-	globalBucket   *TokenBucket
-	modelBuckets   map[string]*TokenBucket
-	gpuCollector   *GPUMetricsCollector
-	stopCh         chan struct{}
-	running        bool
+	mu           sync.RWMutex
+	config       RateLimiterConfig
+	globalBucket *TokenBucket
+	modelBuckets map[string]*TokenBucket
+	gpuCollector *GPUMetricsCollector
+	stopCh       chan struct{}
+	running      bool
 }
 
 // NewRateLimiter creates a new rate limiter
@@ -166,24 +176,27 @@ func (rl *RateLimiter) Stop() {
 	logs.GetLogger().Info("Rate limiter stopped")
 }
 
-// AllowModel checks if a request for a specific model is allowed
+// AllowModel checks if a request for a specific model is allowed.
+//
+// The model's own bucket is taken first, and its token handed back if the
+// global bucket then refuses. Taking the global token first, with no refund,
+// let a model over its own limit spend the global budget on requests it was
+// refusing anyway, so other models were throttled while within theirs.
 func (rl *RateLimiter) AllowModel(modelID string) bool {
-	// Check global limit first
-	if !rl.globalBucket.Allow() {
-		return false
-	}
-
-	// Check model-specific limit
 	rl.mu.RLock()
 	bucket, exists := rl.modelBuckets[modelID]
 	rl.mu.RUnlock()
 
-	if !exists {
-		// No model-specific limit, allow
-		return true
+	if exists && !bucket.Allow() {
+		return false
 	}
-
-	return bucket.Allow()
+	if !rl.globalBucket.Allow() {
+		if exists {
+			bucket.refund()
+		}
+		return false
+	}
+	return true
 }
 
 // SetModelLimit sets a rate limit for a specific model
