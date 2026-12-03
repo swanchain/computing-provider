@@ -13,6 +13,11 @@ export function proxyTitle(inst: Pick<ProxyInstance, 'roles' | 'endpoint'>): str
   return port ? role + ' :' + port : role;
 }
 
+/** Whether value is a time more than ms in the past. */
+export function pastBy(value: string | undefined, ms: number) {
+  return !!value && Date.now() - Date.parse(value) > ms;
+}
+
 export function isPast(value?: string) { return !!value && Date.parse(value) < Date.now(); }
 export function providerName(provider?: string) {
   return ({ claude: 'Claude', anthropic: 'Claude', codex: 'Codex' } as Record<string, string>)[provider ?? ''] ?? provider ?? 'Subscription account';
