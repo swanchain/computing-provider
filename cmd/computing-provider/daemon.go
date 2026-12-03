@@ -398,6 +398,24 @@ func runDaemon(cctx *cli.Context) error {
 		}
 		c.JSON(200, gin.H{"status": "model limits updated", "model_id": modelID, "limits": limits})
 	})
+	// Moving a model between the hub and the local gateway: local_only in
+	// models.json. Operator only; it decides what this node offers.
+	router.POST("/inference/models/:model_id/placement", tokens.RequireRole(dashboard.RoleOperator), func(c *gin.Context) {
+		modelID := c.Param("model_id")
+		var req struct {
+			LocalOnly *bool `json:"local_only"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil || req.LocalOnly == nil {
+			c.JSON(400, gin.H{"error": "local_only is required"})
+			return
+		}
+		if err := inferenceService.SetModelPlacement(modelID, *req.LocalOnly); err != nil {
+			c.JSON(400, gin.H{"error": err.Error()})
+			return
+		}
+		logs.GetLogger().Infof("Model %s moved to %s by operator", modelID, map[bool]string{true: "local only", false: "the hub"}[*req.LocalOnly])
+		c.JSON(200, gin.H{"status": "ok", "model_id": modelID, "local_only": *req.LocalOnly})
+	})
 	router.GET("/inference/models/:model_id", func(c *gin.Context) {
 		modelID := c.Param("model_id")
 		model, ok := inferenceService.GetModelStatus(modelID)
