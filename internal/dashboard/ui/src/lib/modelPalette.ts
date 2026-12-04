@@ -88,3 +88,26 @@ export function colourFor(map: ModelColourMap, model: string): string {
 export function labelFor(map: ModelColourMap, model: string): string {
   return map.colours.has(model) ? model : OTHER_LABEL;
 }
+
+/**
+ * `primary`'s colours, topped up from `fallback` while hues are left. The
+ * usage chart shares the earnings chart's colours so a model looks the same
+ * in both, but a model with usage and no earnings would otherwise always be
+ * folded into Other, however much it served.
+ */
+export function mergeModelColours(primary: ModelColourMap, fallback: ModelColourMap): ModelColourMap {
+  const colours = new Map(primary.colours);
+  const ordered = [...primary.ordered];
+  const used = new Set(colours.values());
+  const free = SERIES_COLOURS.slice(0, MAX_COLOURED_MODELS).filter((c) => !used.has(c));
+  for (const model of fallback.ordered) {
+    if (colours.has(model)) continue;
+    const c = free.shift();
+    if (!c) break;
+    colours.set(model, c);
+    ordered.push(model);
+  }
+  const other = new Set([...primary.other, ...fallback.other].filter((m) => !colours.has(m)));
+  for (const m of fallback.ordered) if (!colours.has(m)) other.add(m);
+  return { colours, ordered, other };
+}

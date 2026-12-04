@@ -7,7 +7,6 @@ import type {
   ModelsResponse,
   ConnectionStatus,
   RequestManagement,
-  RequestHistoryResponse,
   HistoricalMetricsResponse,
   ModelDetailedMetrics,
   DashboardSettings,
@@ -16,7 +15,7 @@ import type {
   LogSettings,
   RequestLimitSettings,
   DashboardModel,
-  SettingsSaveResult, ProxyAccountsReport, RouteMap, LogLevel, LogsResponse, PeerNode } from '../types';
+  SettingsSaveResult, ProxyAccountsReport, RouteMap, LogLevel, LogsResponse, PeerNode, MergedRequestHistory } from '../types';
 
 const API_BASE = '/api/v1/computing/inference';
 const TOKEN_KEY = 'computing-provider-control-token';
@@ -111,16 +110,17 @@ export const api = {
   setModelConcurrency: (id: string, max: number) => postJson<{ success: boolean }>(`/concurrency/model/${modelPath(id)}`, { max }),
 
   // Request History
-  getRequestHistory: (opts: { limit?: number; offset?: number; model?: string; source?: string; machine?: string } = {}) => {
+  // This node and its peers merged; each filter takes any number of values,
+  // and an empty one means all.
+  getRequestHistory: (opts: { limit?: number; offset?: number; machines?: string[]; models?: string[]; sources?: string[] } = {}) => {
     const params = new URLSearchParams();
     if (opts.limit) params.set('limit', opts.limit.toString());
     if (opts.offset) params.set('offset', opts.offset.toString());
-    if (opts.model) params.set('model', opts.model);
-    if (opts.source) params.set('source', opts.source);
+    opts.machines?.forEach((v) => params.append('machine', v));
+    opts.models?.forEach((v) => params.append('model', v));
+    opts.sources?.forEach((v) => params.append('source', v));
     const query = params.toString();
-    // Another machine's history is read through this node, by peer name.
-    const path = opts.machine ? `/peers/${encodeURIComponent(opts.machine)}/requests` : '/requests';
-    return fetchJson<RequestHistoryResponse>(`${path}${query ? `?${query}` : ''}`);
+    return fetchJson<MergedRequestHistory>(`/requests/merged${query ? `?${query}` : ''}`);
   },
 
   // Earnings

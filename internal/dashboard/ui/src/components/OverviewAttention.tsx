@@ -1,6 +1,7 @@
 import type { UsePollingResult } from '../hooks/usePolling';
 import type { HubModelView, ProxyAccountsReport, UsageSeries } from '../types';
 import { proxyIssues } from '../lib/proxyStatus';
+import { ApiError } from '../api/client';
 
 interface Props {
   hub: UsePollingResult<HubModelView>;
@@ -20,7 +21,10 @@ export function OverviewAttention({ hub, usage, proxies, onProxies, onUsage }: P
   for (const machine of usage.data?.machines ?? []) {
     if (machine.error) issues.push({ text: `${machine.name}: usage unavailable. Totals exclude this machine.`, target: 'earnings-heading' });
   }
-  if (proxies.error) issues.push({ text: 'Proxy account status could not be refreshed.', proxy: true });
+  // Proxy accounts need the operator token; a locked dashboard reading 401 is
+  // not a fault, and alerting on it would show on every visit.
+  const proxiesLocked = proxies.error instanceof ApiError && proxies.error.status === 401;
+  if (proxies.error && !proxiesLocked) issues.push({ text: 'Proxy account status could not be refreshed.', proxy: true });
   if (proxies.data?.note) issues.push({ text: 'Proxy account monitoring is not configured. Account health is unverified.', proxy: true });
   for (const text of proxyIssues(proxies.data)) issues.push({ text, proxy: true });
   if (!issues.length) return <p role="status" className="text-sm text-slate-400">{hub.loading || usage.loading || proxies.loading ? 'Checking platform listings, usage coverage, and proxy accounts…' : 'No platform, usage-reporting, or account alerts in the latest checks.'}</p>;

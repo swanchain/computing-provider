@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { AlertTriangle, ChevronDown, ChevronUp } from 'lucide-react';
 import type { UsePollingResult } from '../hooks/usePolling';
-import type { HubModel, HubModelView } from '../types';
+import type { HubModel, HubModelView, PeerNode } from '../types';
 
 /**
  * Swan Inference's own record of this provider's models.
@@ -49,9 +49,12 @@ function Outcomes({ m }: { m: HubModel }) {
   );
 }
 
-function Status({ m }: { m: HubModel }) {
+function Status({ m, servedBy }: { m: HubModel; servedBy?: string[] }) {
   if (m.offered && m.registered_locally) {
     return <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] text-emerald-300">● offered</span>;
+  }
+  if (m.offered && servedBy?.length) {
+    return <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] text-emerald-300">● offered · {servedBy.join(', ')}</span>;
   }
   if (m.offered) {
     // Held as offered by the platform, but not in this node's register list —
@@ -61,7 +64,10 @@ function Status({ m }: { m: HubModel }) {
   return <span className="rounded bg-slate-700/60 px-1.5 py-0.5 text-[11px] text-slate-400">○ history</span>;
 }
 
-export function HubModelsPanel({ report }: { report: UsePollingResult<HubModelView> }) {
+export function HubModelsPanel({ report, peers }: { report: UsePollingResult<HubModelView>; peers?: PeerNode[] }) {
+  // The platform's view is per provider, not per machine: a model another of
+  // the provider's machines registers is offered here too.
+  const servedBy = (id: string) => peers?.filter((p) => p.hub_registered_models.includes(id)).map((p) => p.name);
   const [showHistory, setShowHistory] = useState(false);
   const { data, loading, error, lastUpdated } = report;
 
@@ -108,7 +114,7 @@ export function HubModelsPanel({ report }: { report: UsePollingResult<HubModelVi
             <li key={m.model_id} className="px-4 py-3 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="min-w-0 break-all font-mono text-sm text-slate-200">{m.model_id}</span>
-                <Status m={m} />
+                <Status m={m} servedBy={servedBy(m.model_id)} />
               </div>
               <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-slate-400">
                 <Outcomes m={m} />

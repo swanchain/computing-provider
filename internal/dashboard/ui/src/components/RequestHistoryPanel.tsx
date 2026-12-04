@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useState } from 'react';
+import { Fragment, useCallback, useMemo, useState } from 'react';
 import {
   ArrowDownToLine,
   ArrowUpFromLine,
@@ -13,13 +13,12 @@ import {
 } from 'lucide-react';
 import { usePolling } from '../hooks/usePolling';
 import { api } from '../api/client';
-import type { ModelStatus, RequestLog, RequestSource, PeerNode } from '../types';
+import { MultiSelect } from './MultiSelect';
+import type { ModelStatus, RequestLog, PeerNode } from '../types';
 
 interface RequestHistoryPanelProps {
   models: ModelStatus[];
-  /** This node's name, for the machine selector. */
-  nodeName?: string;
-  /** The provider's other machines; their history can be read through this node. */
+  /** The provider's other machines; their history is merged in. */
   peers?: PeerNode[];
 }
 
@@ -145,10 +144,12 @@ function RequestReceipt({ request }: { request: RequestLog }) {
   );
 }
 
-export function RequestHistoryPanel({ models, nodeName, peers }: RequestHistoryPanelProps) {
-  const [selectedMachine, setSelectedMachine] = useState('');
-  const [selectedModel, setSelectedModel] = useState('');
-  const [selectedSource, setSelectedSource] = useState<RequestSource | ''>('');
+export function RequestHistoryPanel({ models, peers }: RequestHistoryPanelProps) {
+  // Every filter is a set; an empty set means all, so the default view is
+  // every machine, every model and every source together.
+  const [selectedMachines, setSelectedMachines] = useState<string[]>([]);
+  const [selectedModels, setSelectedModels] = useState<string[]>([]);
+  const [selectedSources, setSelectedSources] = useState<string[]>([]);
   const [pageSize, setPageSize] = useState(PAGE_SIZES[0]);
   const [page, setPage] = useState(0);
   const [expandedRow, setExpandedRow] = useState<string | null>(null);
@@ -171,72 +172,84 @@ export function RequestHistoryPanel({ models, nodeName, peers }: RequestHistoryP
       () => api.getRequestHistory({
         limit: pageSize,
         offset: page * pageSize,
-        model: selectedModel || undefined,
-        source: selectedSource || undefined,
-        machine: selectedMachine || undefined,
+        machines: selectedMachines,
+        models: selectedModels,
+        sources: selectedSources,
       }),
-      [pageSize, page, selectedModel, selectedSource, selectedMachine],
+      [pageSize, page, selectedMachines, selectedModels, selectedSources],
     ),
     // Auto-refresh only on the newest page. Further back, an arriving request
     // would shift every row down by one and the reader would lose their place.
     page === 0 ? 10000 : 0,
   );
 
-  const machineModels = selectedMachine ? (peers?.find((p) => p.name === selectedMachine)?.models ?? []).map((m) => m.id) : models.map((m) => m.id);
+  // The server names the machines; this node is the first. Kept across a
+  // reload so the machine filter does not vanish while a new page loads.
+  const [machines, setMachines] = useState<string[]>([]);
+  const served = historyData?.machines;
+  if (served && served.join('\n') !== machines.join('\n')) setMachines(served);
+  const localMachine = machines[0];
+  const multiMachine = machines.length > 1;
+  const modelOptions = useMemo(() => {
+    const on = (m: string) => selectedMachines.length === 0 || selectedMachines.includes(m);
+    const ids = new Set<string>();
+    if (localMachine === undefined || on(localMachine)) models.forEach((m) => ids.add(m.id));
+    peers?.forEach((p) => { if (on(p.name)) p.models.forEach((m) => ids.add(m.id)); });
+    selectedModels.forEach((id) => ids.add(id));
+    return [...ids].sort().map((id) => ({ value: id, label: id }));
+  }, [models, peers, localMachine, selectedMachines, selectedModels]);
+  const filtered = selectedMachines.length + selectedModels.length + selectedSources.length > 0;
+  const rowKey = (r: RequestLog) => `${r.machine ?? ''}/${r.request_id}`;
+
   const requests = historyData?.requests ?? [];
   const total = historyData?.total ?? 0;
   const inputTotal = requests.reduce((sum, request) => sum + request.tokens_in, 0);
   const outputTotal = requests.reduce((sum, request) => sum + request.tokens_out, 0);
   const toggleExpanded = (requestID: string) => setExpandedRow((current) => current === requestID ? null : requestID);
 
-  const pageCount = Math.max(1, Math.ceil(total / pageSize));
+  // Merging machines, models or sources pages only through the newest
+  // max_depth rows; one of each pages through everything.
+  const depth = historyData?.max_depth || 0;
+  const reachable = depth > 0 ? Math.min(total, depth) : total;
+  const pageCount = Math.max(1, Math.ceil(reachable / pageSize));
   const firstShown = total === 0 ? 0 : page * pageSize + 1;
   const lastShown = page * pageSize + requests.length;
   const canPrev = page > 0;
-  const canNext = lastShown < total;
+  const canNext = lastShown < reachable;
+  const unreadable = Object.entries(historyData?.errors ?? {});
+  const sourceOptions = Object.entries(SOURCE_LABELS).map(([value, meta]) => ({ value, label: meta.label }));
 
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="text-2xl font-semibold text-white">Requests</h1>
-          <p className="mt-1 text-sm text-slate-300">The latest inference requests{selectedMachine ? ` on ${selectedMachine}` : ''}, with input and output usage shown separately.</p>
+          <p className="mt-1 text-sm text-slate-300">The latest inference requests{multiMachine ? ' across your machines' : ''}, with input and output usage shown separately.</p>
         </div>
         <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
-          {(peers?.length ?? 0) > 0 && <>
-            <label htmlFor="transaction-machine-filter" className="sr-only">Machine</label>
-            <select
-              id="transaction-machine-filter"
-              value={selectedMachine}
-              onChange={(event) => applyFilter(() => { setSelectedMachine(event.target.value); setSelectedModel(''); })}
-              className="min-h-10 min-w-0 rounded-lg border border-slate-700 bg-slate-900 px-3 text-sm text-slate-200 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
-            >
-              <option value="">This node{nodeName ? ` (${nodeName})` : ''}</option>
-              {peers?.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}
-            </select>
-          </>}
-          <label htmlFor="transaction-model-filter" className="sr-only">Filter requests by model</label>
-          <select
-            id="transaction-model-filter"
-            value={selectedModel}
-            onChange={(event) => applyFilter(() => setSelectedModel(event.target.value))}
-            className="min-h-10 min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 text-sm text-slate-200 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 sm:min-w-56"
-          >
-            <option value="">All models</option>
-            {machineModels.map((id) => <option key={id} value={id}>{id}</option>)}
-          </select>
-          <label htmlFor="transaction-source-filter" className="sr-only">Filter requests by source</label>
-          <select
-            id="transaction-source-filter"
-            value={selectedSource}
-            onChange={(event) => applyFilter(() => setSelectedSource(event.target.value as RequestSource | ''))}
-            className="min-h-10 min-w-0 rounded-lg border border-slate-700 bg-slate-900 px-3 text-sm text-slate-200 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
-          >
-            <option value="">All sources</option>
-            {Object.entries(SOURCE_LABELS).map(([value, meta]) => (
-              <option key={value} value={value}>{meta.label}</option>
-            ))}
-          </select>
+          {multiMachine && (
+            <MultiSelect
+              noun="machines"
+              options={machines.map((m) => ({ value: m, label: m === localMachine ? `${m} (this node)` : m }))}
+              selected={selectedMachines}
+              onChange={(v) => applyFilter(() => setSelectedMachines(v))}
+              className="min-w-0 flex-1 sm:w-48 sm:flex-none"
+            />
+          )}
+          <MultiSelect
+            noun="models"
+            options={modelOptions}
+            selected={selectedModels}
+            onChange={(v) => applyFilter(() => setSelectedModels(v))}
+            className="min-w-0 flex-1 sm:w-64 sm:flex-none"
+          />
+          <MultiSelect
+            noun="sources"
+            options={sourceOptions}
+            selected={selectedSources}
+            onChange={(v) => applyFilter(() => setSelectedSources(v))}
+            className="min-w-0 flex-1 sm:w-40 sm:flex-none"
+          />
           <button
             type="button"
             onClick={refetch}
@@ -253,7 +266,7 @@ export function RequestHistoryPanel({ models, nodeName, peers }: RequestHistoryP
           <p className="text-xs text-slate-400">Matching</p>
           <p className="mt-1 text-lg font-semibold text-white sm:text-xl">{total.toLocaleString()}</p>
           <p className="mt-1 hidden text-xs text-slate-400 sm:block">
-            {selectedModel || selectedSource ? 'requests match the filters' : 'requests in history'}
+            {filtered ? 'requests match the filters' : 'requests in history'}
           </p>
         </div>
         <div className="rounded-xl border border-blue-900/70 bg-blue-950/20 p-3 sm:p-4">
@@ -267,6 +280,12 @@ export function RequestHistoryPanel({ models, nodeName, peers }: RequestHistoryP
           <p className="mt-1 hidden text-xs text-slate-400 sm:block">across rows shown</p>
         </div>
       </div>
+
+      {unreadable.length > 0 && (
+        <div role="alert" className="rounded-lg border border-amber-800/70 bg-amber-950/30 px-4 py-3 text-sm text-amber-200">
+          {unreadable.map(([m, e]) => <p key={m} className="break-words"><span className="font-medium">{m}</span> could not be read, so its requests are missing here: {e}</p>)}
+        </div>
+      )}
 
       <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900">
         {loading && requests.length === 0 ? (
@@ -283,13 +302,13 @@ export function RequestHistoryPanel({ models, nodeName, peers }: RequestHistoryP
         ) : requests.length === 0 ? (
           <div className="px-4 py-12 text-center text-slate-400">
             <Clock aria-hidden="true" size={32} className="mx-auto mb-3 text-slate-600" />
-            {selectedModel || selectedSource ? (
+            {filtered ? (
               <>
                 <p className="font-medium text-slate-300">No requests match these filters</p>
-                <p className="mt-1 text-sm">Nothing recorded for {selectedSource ? `${SOURCE_LABELS[selectedSource].label.toLowerCase()} traffic` : 'this source'}{selectedModel ? ` on ${selectedModel}` : ''} yet.</p>
+                <p className="mt-1 text-sm">Nothing recorded for this combination of machines, models and sources yet.</p>
                 <button
                   type="button"
-                  onClick={() => applyFilter(() => { setSelectedModel(''); setSelectedSource(''); })}
+                  onClick={() => applyFilter(() => { setSelectedMachines([]); setSelectedModels([]); setSelectedSources([]); })}
                   className="mt-4 rounded-lg bg-slate-800 px-4 py-2 text-sm text-white hover:bg-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
                 >
                   Clear filters
@@ -309,6 +328,7 @@ export function RequestHistoryPanel({ models, nodeName, peers }: RequestHistoryP
                 <thead>
                   <tr className="border-b border-slate-800 bg-slate-950/40 text-xs uppercase tracking-wide text-slate-400">
                     <th className="px-4 py-3 text-left font-medium">Started</th>
+                    {multiMachine && <th className="px-4 py-3 text-left font-medium">Machine</th>}
                     <th className="px-4 py-3 text-left font-medium">Model</th>
                     <th className="px-4 py-3 text-left font-medium">Source</th>
                     <th className="px-4 py-3 text-right font-medium">Latency</th>
@@ -320,11 +340,13 @@ export function RequestHistoryPanel({ models, nodeName, peers }: RequestHistoryP
                 </thead>
                 <tbody>
                   {requests.map((request) => {
-                    const expanded = expandedRow === request.request_id;
+                    const key = rowKey(request);
+                    const expanded = expandedRow === key;
                     return (
-                      <Fragment key={request.request_id}>
+                      <Fragment key={key}>
                         <tr className={`border-b border-slate-800/80 ${request.success ? 'hover:bg-slate-800/35' : 'bg-red-950/10 hover:bg-red-950/20'}`}>
                           <td className="whitespace-nowrap px-4 py-3 text-slate-300" title={new Date(request.start_time).toLocaleString()}>{formatStarted(request.start_time)}</td>
+                          {multiMachine && <td className="whitespace-nowrap px-4 py-3 text-xs text-slate-300">{request.machine}</td>}
                           <td className="max-w-xs px-4 py-3"><span className="block truncate font-mono text-xs text-slate-200" title={request.model}>{request.model}</span>{request.streaming && <span className="mt-0.5 block text-xs text-blue-300">Streaming</span>}</td>
                           <td className="whitespace-nowrap px-4 py-3"><SourceBadge source={request.source} /></td>
                             <td className={`whitespace-nowrap px-4 py-3 text-right font-mono text-xs ${latencyClass(request.latency_ms)}`}>{formatLatency(request.latency_ms)}</td>
@@ -332,14 +354,14 @@ export function RequestHistoryPanel({ models, nodeName, peers }: RequestHistoryP
                           <td className="whitespace-nowrap px-4 py-3 text-right font-mono text-sm text-violet-200">{request.tokens_out.toLocaleString()}</td>
                           <td className="px-4 py-3 text-right"><StatusBadge success={request.success} /></td>
                           <td className="px-3 py-3 text-right">
-                            <button type="button" onClick={() => toggleExpanded(request.request_id)} aria-expanded={expanded} aria-controls={`receipt-${request.request_id}`} className="rounded-lg p-2 text-slate-400 hover:bg-slate-700 hover:text-white focus:outline-none focus:ring-2 focus:ring-blue-500" aria-label={`${expanded ? 'Hide' : 'Show'} details for request ${request.request_id}`}>
+                            <button type="button" onClick={() => toggleExpanded(key)} aria-expanded={expanded} aria-controls={`receipt-${key}`} className="rounded-lg p-2 text-slate-400 hover:bg-slate-700 hover:text-white focus:outline-none focus:ring-2 focus:ring-blue-500" aria-label={`${expanded ? 'Hide' : 'Show'} details for request ${request.request_id}`}>
                               {expanded ? <ChevronUp aria-hidden="true" size={16} /> : <ChevronDown aria-hidden="true" size={16} />}
                             </button>
                           </td>
                         </tr>
                         {expanded && (
-                          <tr id={`receipt-${request.request_id}`} className="border-b border-slate-800 bg-slate-950/60">
-                            <td colSpan={8} className="px-4 py-4"><RequestReceipt request={request} /></td>
+                          <tr id={`receipt-${key}`} className="border-b border-slate-800 bg-slate-950/60">
+                            <td colSpan={multiMachine ? 9 : 8} className="px-4 py-4"><RequestReceipt request={request} /></td>
                           </tr>
                         )}
                       </Fragment>
@@ -351,12 +373,13 @@ export function RequestHistoryPanel({ models, nodeName, peers }: RequestHistoryP
 
             <div className="divide-y divide-slate-800 md:hidden">
               {requests.map((request) => {
-                const expanded = expandedRow === request.request_id;
+                const key = rowKey(request);
+                    const expanded = expandedRow === key;
                 return (
-                  <article key={request.request_id} className={request.success ? '' : 'bg-red-950/10'}>
-                    <button type="button" onClick={() => toggleExpanded(request.request_id)} aria-expanded={expanded} aria-controls={`mobile-receipt-${request.request_id}`} className="w-full p-4 text-left focus:outline-none focus:ring-2 focus:ring-inset focus:ring-blue-500">
+                  <article key={key} className={request.success ? '' : 'bg-red-950/10'}>
+                    <button type="button" onClick={() => toggleExpanded(key)} aria-expanded={expanded} aria-controls={`mobile-receipt-${key}`} className="w-full p-4 text-left focus:outline-none focus:ring-2 focus:ring-inset focus:ring-blue-500">
                       <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0"><p className="truncate font-mono text-sm text-white">{request.model}</p><p className="mt-1 text-xs text-slate-400">{formatStarted(request.start_time, true)}{request.streaming ? ' · Streaming' : ''}</p></div>
+                        <div className="min-w-0"><p className="truncate font-mono text-sm text-white">{request.model}</p><p className="mt-1 text-xs text-slate-400">{formatStarted(request.start_time, true)}{multiMachine && request.machine ? ` · ${request.machine}` : ''}{request.streaming ? ' · Streaming' : ''}</p></div>
                         <span className="mt-0.5 flex shrink-0 items-center gap-2 text-slate-400"><SourceBadge source={request.source} />{expanded ? <ChevronUp aria-hidden="true" size={18} /> : <ChevronDown aria-hidden="true" size={18} />}</span>
                       </div>
                       <div className="mt-3 grid grid-cols-3 gap-2">
@@ -366,7 +389,7 @@ export function RequestHistoryPanel({ models, nodeName, peers }: RequestHistoryP
                       </div>
                       <div className="mt-3"><StatusBadge success={request.success} /></div>
                     </button>
-                    {expanded && <div id={`mobile-receipt-${request.request_id}`} className="border-t border-slate-800 bg-slate-950/60 p-4"><RequestReceipt request={request} /></div>}
+                    {expanded && <div id={`mobile-receipt-${key}`} className="border-t border-slate-800 bg-slate-950/60 p-4"><RequestReceipt request={request} /></div>}
                   </article>
                 );
               })}
@@ -378,11 +401,10 @@ export function RequestHistoryPanel({ models, nodeName, peers }: RequestHistoryP
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <p className="text-xs text-slate-400" aria-live="polite">
           {total === 0
-            ? 'No requests to show.'
+            ? 'No requests to show'
             : `Showing ${firstShown.toLocaleString()}\u2013${lastShown.toLocaleString()} of ${total.toLocaleString()}`}
-          {selectedModel ? ` for ${selectedModel}` : ''}
-          {selectedSource ? ` from ${SOURCE_LABELS[selectedSource].label.toLowerCase()}` : ''}
           {'. '}
+          {depth > 0 && total > depth ? `Only the newest ${depth.toLocaleString()} can be paged through with several machines, models or sources selected; pick one of each to go further back. ` : ''}
           {page === 0
             ? 'Auto-refreshes every 10 seconds.'
             : 'Auto-refresh is paused while viewing older pages.'}
