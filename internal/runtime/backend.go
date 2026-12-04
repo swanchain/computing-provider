@@ -138,6 +138,10 @@ func (b vllmBackend) Args(spec *ServeSpec) []string {
 		"--served-model-name", spec.ModelID,
 		"--host", "0.0.0.0",
 		"--port", strconv.Itoa(b.ContainerPort()),
+		// Report prefix-cache hits in usage.prompt_tokens_details. vLLM
+		// reuses a cached prefix either way, but says nothing about it
+		// without this, so every request is counted as uncached input.
+		"--enable-prompt-tokens-details",
 	}
 	if spec.ContextLength > 0 {
 		args = append(args, "--max-model-len", strconv.Itoa(spec.ContextLength))
@@ -166,6 +170,8 @@ func (b sglangBackend) Args(spec *ServeSpec) []string {
 		"--served-model-name", spec.ModelID,
 		"--host", "0.0.0.0",
 		"--port", strconv.Itoa(b.ContainerPort()),
+		// SGLang's form of the same: cached tokens in the usage it returns.
+		"--enable-cache-report",
 	}
 	if spec.ContextLength > 0 {
 		args = append(args, "--context-length", strconv.Itoa(spec.ContextLength))

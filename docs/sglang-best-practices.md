@@ -9,6 +9,7 @@ A practical guide for inference providers on Swan Chain to get the best latency 
 3. **Always use `--ipc=host` and `--shm-size`** for multi-GPU setups. Without these, NCCL communication fails silently.
 4. **Start conservative, then tune up.** Begin with `--mem-fraction-static 0.70`, confirm stability, then increase.
 5. **Benchmark before going live.** Test locally with `curl` before connecting to Swan Inference.
+6. **Pass `--enable-cache-report`.** SGLang reuses a cached prompt prefix on its own, but only reports `cached_tokens` in the usage with this flag. Without it every request is counted as uncached input. (vLLM's equivalent is `--enable-prompt-tokens-details`.)
 
 ## Single GPU Configurations
 

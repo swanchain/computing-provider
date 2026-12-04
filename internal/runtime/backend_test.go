@@ -210,3 +210,14 @@ func TestLlamacppExposesMetrics(t *testing.T) {
 		t.Error("llama.cpp is started without --metrics")
 	}
 }
+
+// Both servers reuse a cached prefix without being asked, and report it only
+// when asked. Unreported, cached input is counted and billed as fresh input.
+func TestVLLMAndSGLangReportCachedTokens(t *testing.T) {
+	if !hasArg(vllmBackend{}.Args(&ServeSpec{ModelID: "org/m"}), "--enable-prompt-tokens-details") {
+		t.Error("vLLM is started without --enable-prompt-tokens-details")
+	}
+	if !hasArg(sglangBackend{}.Args(&ServeSpec{ModelID: "org/m"}), "--enable-cache-report") {
+		t.Error("SGLang is started without --enable-cache-report")
+	}
+}
