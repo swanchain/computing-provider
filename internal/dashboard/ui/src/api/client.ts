@@ -40,8 +40,8 @@ function authHeaders(): HeadersInit {
   return accessToken ? { Authorization: `Bearer ${accessToken}` } : {};
 }
 
-async function fetchJson<T>(endpoint: string, prefix = ''): Promise<T> {
-  const response = await fetch(`${API_BASE}${prefix}${endpoint}`, { headers: authHeaders() });
+async function fetchJson<T>(endpoint: string): Promise<T> {
+  const response = await fetch(`${API_BASE}${endpoint}`, { headers: authHeaders() });
   if (!response.ok) {
     const body = await response.json().catch(() => null) as { error?: string } | null;
     throw new ApiError(response.status, body?.error ?? `API error: ${response.status} ${response.statusText}`);
@@ -153,17 +153,6 @@ export const api = {
   // Traffic as source -> model -> backend links over a window
   getRoutes: (window: string, scope: 'node' | 'all' = 'node') => fetchJson<RouteMap>(`/routes?window=${window}${scope === 'all' ? '&scope=all' : ''}`),
 
-  // The node's own log. Needs the control token.
-  getLogs: (opts: { levels: LogLevel[]; since?: Date; until?: Date; q?: string; limit?: number }) => {
-    const params = new URLSearchParams();
-    if (opts.levels.length) params.set('levels', opts.levels.join(','));
-    if (opts.since) params.set('since', opts.since.toISOString());
-    if (opts.until) params.set('until', opts.until.toISOString());
-    if (opts.q) params.set('q', opts.q);
-    if (opts.limit) params.set('limit', opts.limit.toString());
-    return fetchJson<LogsResponse>(`/logs?${params.toString()}`);
-  },
-
   // Historical Metrics
   getMetricsHistory: (duration?: string, resolution?: string) => {
     const params = new URLSearchParams();
@@ -187,30 +176,34 @@ export const api = {
 
 /**
  * The read-only views of one machine: this node when machine is empty,
- * otherwise a peer read through this node. Every per-machine page reads
- * through this, so a page that works for this node works for the others.
- * Nothing here changes a node; another machine is managed on that machine.
+ * otherwise that node as a supplier, read through this node. Every
+ * per-machine page reads through this, so a page that works for this node
+ * works for the others. Nothing here changes a node; another machine is
+ * managed on that machine.
  */
 export function machineApi(machine?: string | null) {
-  const prefix = machine ? `/peers/${encodeURIComponent(machine)}/read` : '';
-  const get = <T>(endpoint: string) => fetchJson<T>(endpoint, prefix);
+  // Each read is a supplier view; this node's own is the plain path that view stands for.
+  const get = <T>(view: string, path: string, params?: URLSearchParams) => {
+    const query = params?.toString();
+    const endpoint = machine ? `/suppliers/${encodeURIComponent(`node:${machine}`)}/${view}` : path;
+    return fetchJson<T>(`${endpoint}${query ? `?${query}` : ''}`);
+  };
   return {
     machine: machine || null,
-    getMetrics: () => get<InferenceMetrics>('/metrics'),
-    getStatus: () => get<ConnectionStatus>('/status'),
-    getModels: () => get<ModelsResponse>('/models'),
-    getRequestManagement: () => get<RequestManagement>('/request-management'),
-    getEarnings: () => get<Earnings>('/earnings'),
-    getHubModels: () => get<HubModelView>('/hub/models'),
-    getProxyAccounts: () => get<ProxyAccountsReport>('/proxy-accounts'),
-    getUsageHistory: (duration: string) => get<UsageSeries>(`/usage/history?duration=${duration}`),
-    getModelMetrics: (id: string) => get<ModelDetailedMetrics>(`/models/${modelPath(id)}/metrics`),
+    getMetrics: () => get<InferenceMetrics>('hardware', '/metrics'),
+    getStatus: () => get<ConnectionStatus>('status', '/status'),
+    getModels: () => get<ModelsResponse>('models', '/models'),
+    getRequestManagement: () => get<RequestManagement>('capacity', '/request-management'),
+    getEarnings: () => get<Earnings>('earnings', '/earnings'),
+    getHubModels: () => get<HubModelView>('platform', '/hub/models'),
+    getProxyAccounts: () => get<ProxyAccountsReport>('accounts', '/proxy-accounts'),
+    getUsageHistory: (duration: string) => get<UsageSeries>('usage', '/usage/history', new URLSearchParams({ duration })),
+    getModelMetrics: (id: string) => get<ModelDetailedMetrics>('model', `/models/${modelPath(id)}/metrics`, machine ? new URLSearchParams({ model: id }) : undefined),
     getMetricsHistory: (duration?: string, resolution?: string) => {
       const params = new URLSearchParams();
       if (duration) params.set('duration', duration);
       if (resolution) params.set('resolution', resolution);
-      const query = params.toString();
-      return get<HistoricalMetricsResponse>(`/metrics/history${query ? `?${query}` : ''}`);
+      return get<HistoricalMetricsResponse>('history', '/metrics/history', params);
     },
     getLogs: (opts: { levels: LogLevel[]; since?: Date; until?: Date; q?: string; limit?: number }) => {
       const params = new URLSearchParams();
@@ -219,7 +212,7 @@ export function machineApi(machine?: string | null) {
       if (opts.until) params.set('until', opts.until.toISOString());
       if (opts.q) params.set('q', opts.q);
       if (opts.limit) params.set('limit', opts.limit.toString());
-      return get<LogsResponse>(`/logs?${params.toString()}`);
+      return get<LogsResponse>('logs', '/logs', params);
     },
   };
 }

@@ -77,7 +77,14 @@ func TestProbeSupplierEngineTellsLlamaCppAndCLIProxyApart(t *testing.T) {
 	defer proxy.Close()
 	other := httptest.NewServer(http.NotFoundHandler())
 	defer other.Close()
-	for origin, want := range map[string]string{llama.URL: "llamacpp", proxy.URL: "cliproxy", other.URL: "unknown"} {
+	// A newer SGLang has no /get_server_args and answers Ollama's /api/tags.
+	sglang := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/get_model_info" && r.URL.Path != "/api/tags" {
+			http.NotFound(w, r)
+		}
+	}))
+	defer sglang.Close()
+	for origin, want := range map[string]string{llama.URL: "llamacpp", proxy.URL: "cliproxy", other.URL: "unknown", sglang.URL: "sglang"} {
 		if got := probeSupplierEngine(origin); got != want {
 			t.Errorf("%s identified as %q, want %q", origin, got, want)
 		}

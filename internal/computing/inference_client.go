@@ -1179,11 +1179,14 @@ func (c *InferenceClient) detectServingEngine() string {
 
 // probeEndpointEngine detects the inference engine type for a given endpoint.
 func probeEndpointEngine(client *http.Client, endpoint string) string {
-	// Try SGLang-specific endpoint
-	if resp, err := client.Get(endpoint + "/get_server_args"); err == nil {
-		resp.Body.Close()
-		if resp.StatusCode == http.StatusOK {
-			return "sglang"
+	// Try SGLang-specific endpoints. Newer builds dropped /get_server_args
+	// and answer Ollama's /api/tags as well, so they are asked first.
+	for _, path := range []string{"/get_server_args", "/get_model_info"} {
+		if resp, err := client.Get(endpoint + path); err == nil {
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				return "sglang"
+			}
 		}
 	}
 

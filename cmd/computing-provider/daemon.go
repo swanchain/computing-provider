@@ -342,49 +342,7 @@ func runDaemon(cctx *cli.Context) error {
 	router.GET("/inference/peers", func(c *gin.Context) {
 		c.JSON(200, gin.H{"peers": fetchPeerNodes(c.Request.Context(), conf.GetConfig().Peers)})
 	})
-	// One page of a peer's request history, for the Transactions view's
-	// machine selector. Read-only, like this node's own /requests.
-	router.GET("/inference/peers/:name/requests", func(c *gin.Context) {
-		page, ok, err := fetchPeerRequests(c.Request.Context(), conf.GetConfig().Peers, c.Param("name"), c.Request.URL.Query())
-		switch {
-		case !ok:
-			c.JSON(404, gin.H{"error": "no peer named " + c.Param("name")})
-		case err != nil:
-			c.JSON(502, gin.H{"error": c.Param("name") + ": " + err.Error()})
-		default:
-			c.Data(200, "application/json; charset=utf-8", page)
-		}
-	})
-
-	// Any read-only view of a peer, so every per-machine page of the
-	// dashboard can show another machine. The path is matched against a fixed
-	// list of reads; the peer's log needs the viewer role here as this node's
-	// own log does.
 	viewer := tokens.RequireRole(dashboard.RoleViewer)
-	router.GET("/inference/peers/:name/read/*path", func(c *gin.Context) {
-		prefix := "/read/"
-		escaped := c.Request.URL.EscapedPath()
-		i := strings.Index(escaped, prefix)
-		if i < 0 {
-			c.JSON(404, gin.H{"error": "not a peer read"})
-			return
-		}
-		path := escaped[i+len(prefix):]
-		if peerReadNeedsViewer[path] {
-			if viewer(c); c.IsAborted() {
-				return
-			}
-		}
-		body, ok, err := fetchPeerRead(c.Request.Context(), conf.GetConfig().Peers, c.Param("name"), path, c.Request.URL.RawQuery)
-		switch {
-		case !ok:
-			c.JSON(404, gin.H{"error": "no such peer or not a permitted read"})
-		case err != nil:
-			c.JSON(502, gin.H{"error": c.Param("name") + ": " + err.Error()})
-		default:
-			c.Data(200, "application/json; charset=utf-8", body)
-		}
-	})
 
 	// Everything serving models that this node can show: its own backends,
 	// whatever engine runs them, and the provider's other nodes. Each answers

@@ -143,7 +143,7 @@ func fetchPeerRequests(ctx context.Context, peers []conf.Peer, name string, quer
 	return nil, false, nil
 }
 
-// peerReads are the read-only API paths the dashboard may read from a peer,
+// peerReads are the read-only API paths a supplier view may read from a peer,
 // relative to /api/v1/computing/inference/. A model ID is one escaped path
 // segment. Nothing that changes a node is here, and nothing can be added by
 // the caller: the path must match one of these exactly.
@@ -153,10 +153,6 @@ var peerReads = regexp.MustCompile(`^(status|metrics|metrics/history|models|mode
 	// A peer's supplier list and the views of its suppliers, except a log:
 	// that needs the viewer role, which is checked for the plain logs read.
 	`suppliers|suppliers/[^/?#]+/(models|requests|routes|usage|capacity|hardware|accounts))$`)
-
-// peerReadNeedsViewer are the peer reads that need the viewer role on this
-// node, as the same read of this node does.
-var peerReadNeedsViewer = map[string]bool{"logs": true}
 
 // fetchPeerRead reads one allowlisted path from a named peer. escapedPath is
 // the path after /inference/ exactly as the caller escaped it. ok is false

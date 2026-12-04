@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/url"
 	"sort"
@@ -27,6 +26,22 @@ var nodeViewPaths = map[string]string{
 	"hardware": "metrics",
 	"accounts": "proxy-accounts",
 	"logs":     "logs",
+	"status":   "status",
+	"earnings": "earnings",
+	"platform": "hub/models",
+	"history":  "metrics/history",
+}
+
+// nodeViewPath is the read that answers view on a node, or "" when the view
+// needs a model and none was named.
+func nodeViewPath(view, model string) string {
+	if view == "model" {
+		if model == "" {
+			return ""
+		}
+		return "models/" + url.PathEscape(model) + "/metrics"
+	}
+	return nodeViewPaths[view]
 }
 
 // nodeSuppliers lists the peer nodes as suppliers, from each one's own
@@ -70,69 +85,41 @@ func peerBackendID(origin, peer string) string {
 	return computing.BackendSupplierID(origin) + "@" + peer
 }
 
-// peerBackendSuppliers lists a peer's backends. A peer that has the supplier
-// list is asked for it. One that does not is described from its route map,
-// which names each backend with its models and health, and from its proxy
-// accounts, which say which of those backends are proxies; the engine of the
-// rest is not known from here, since they listen on the peer's own loopback.
-func peerBackendSuppliers(ctx context.Context, p conf.Peer) []computing.Supplier {
-	client := &http.Client{Timeout: 10 * time.Second}
-	out := []computing.Supplier{}
+// peerBackendSuppliers lists a peer's backends, as the peer itself lists
+// them. ok is false when the peer could not be asked or runs a build without
+// the supplier list.
+func peerBackendSuppliers(ctx context.Context, p conf.Peer) (out []computing.Supplier, ok bool) {
 	var list computing.SupplierList
-	if getPeerJSON(ctx, client, p, peerAPI+"suppliers", &list) == nil {
-		for _, s := range list.Suppliers {
-			// Only its own backends: a peer's view of its peers is not ours.
-			if s.Kind != computing.SupplierBackend || strings.Contains(strings.TrimPrefix(s.ID, computing.SupplierBackend+":"), "@") {
-				continue
-			}
-			s.ID, s.Machine, s.RoutedThrough = s.ID+"@"+p.Name, p.Name, p.Name
-			out = append(out, s)
-		}
-		return out
+	if getPeerJSON(ctx, &http.Client{Timeout: 10 * time.Second}, p, peerAPI+"suppliers", &list) != nil {
+		return nil, false
 	}
-	var routes computing.RouteMap
-	if getPeerJSON(ctx, client, p, peerAPI+"routes?window=5m", &routes) != nil {
-		return out
-	}
-	proxies := map[string]bool{}
-	var accounts computing.ProxyAccountsReport
-	if getPeerJSON(ctx, client, p, peerAPI+"proxy-accounts", &accounts) == nil {
-		for _, inst := range accounts.Instances {
-			proxies[computing.BackendOrigin(inst.Endpoint)] = true
+	for _, s := range list.Suppliers {
+		// Only its own backends: a peer's view of its peers is not ours.
+		if s.Kind != computing.SupplierBackend || strings.Contains(strings.TrimPrefix(s.ID, computing.SupplierBackend+":"), "@") {
+			continue
 		}
-	}
-	for _, b := range routes.Backends {
-		s := computing.Supplier{
-			ID: peerBackendID(b.Endpoint, p.Name), Kind: computing.SupplierBackend,
-			Name:   strings.TrimPrefix(strings.TrimPrefix(b.Endpoint, "http://"), "https://"),
-			Engine: "unknown", Machine: p.Name, RoutedThrough: p.Name, Roles: b.Roles,
-			Models: append([]string{}, b.Models...), Health: b.Health, Error: b.Error, Views: computing.NoViews(),
-			Note: p.Name + " runs a build without the supplier list, so only its " + map[bool]string{true: "models, routes and accounts", false: "models and routes"}[proxies[b.Endpoint]] + " are read for this backend.",
-		}
-		s.Views["models"], s.Views["routes"] = computing.ViewProvided, computing.ViewProvided
-		if proxies[b.Endpoint] {
-			s.Engine, s.Views["accounts"] = "cliproxy", computing.ViewProvided
-		}
-		sort.Strings(s.Models)
+		s.ID, s.Machine, s.RoutedThrough = s.ID+"@"+p.Name, p.Name, p.Name
 		out = append(out, s)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-	return out
+	return out, true
 }
 
 // listSuppliers is everything serving models that this node can show: itself
 // and its backends, then each peer node and that peer's backends.
 func listSuppliers(ctx context.Context, svc *computing.InferenceService, self string, peers []conf.Peer) computing.SupplierList {
-	out := []computing.Supplier{svc.SelfSupplier(self)}
-	out = append(out, svc.BackendSuppliers(self)...)
+	out := []computing.Supplier{}
+	if svc != nil {
+		out = append(append(out, svc.SelfSupplier(self)), svc.BackendSuppliers(self)...)
+	}
 
 	backends := make([][]computing.Supplier, len(peers))
+	listed := make([]bool, len(peers))
 	var wg sync.WaitGroup
 	for i, p := range peers {
 		wg.Add(1)
 		go func(i int, p conf.Peer) {
 			defer wg.Done()
-			backends[i] = peerBackendSuppliers(ctx, p)
+			backends[i], listed[i] = peerBackendSuppliers(ctx, p)
 		}(i, p)
 	}
 	nodes := nodeSuppliers(fetchPeerNodes(ctx, peers))
@@ -142,6 +129,9 @@ func listSuppliers(ctx context.Context, svc *computing.InferenceService, self st
 		// it by ID; this node keeps the name.
 		if n.Name == self {
 			continue
+		}
+		if !listed[i] && n.Error == "" {
+			n.Note = n.Name + " did not list its backends; it may run a build without the supplier list."
 		}
 		out = append(out, n)
 		out = append(out, backends[i]...)
@@ -169,10 +159,14 @@ func supplierView(ctx context.Context, svc *computing.InferenceService, self str
 	notProvided := map[string]string{"state": computing.ViewNotProvided}
 	switch kind {
 	case computing.SupplierNode:
-		if rest == self {
-			return 0, nil, nodeViewPaths[view]
+		path := nodeViewPath(view, q.Model)
+		if path == "" {
+			return 404, errNoSupplier, ""
 		}
-		data, ok, err := fetchPeerRead(ctx, peers, rest, nodeViewPaths[view], rawQuery)
+		if rest == self {
+			return 0, nil, path
+		}
+		data, ok, err := fetchPeerRead(ctx, peers, rest, path, rawQuery)
 		switch {
 		case !ok:
 			return 404, errNoSupplier, ""
@@ -182,7 +176,7 @@ func supplierView(ctx context.Context, svc *computing.InferenceService, self str
 		return 200, data, ""
 	case computing.SupplierBackend:
 		if i := strings.LastIndex(rest, "@"); i >= 0 {
-			return peerBackendView(ctx, peers, rest[:i], rest[i+1:], view, q, rawQuery)
+			return peerBackendView(ctx, peers, rest[:i], rest[i+1:], view, rawQuery)
 		}
 		if svc == nil {
 			return 404, errNoSupplier, ""
@@ -199,87 +193,26 @@ func supplierView(ctx context.Context, svc *computing.InferenceService, self str
 	return 404, errNoSupplier, ""
 }
 
-// peerBackendView reads one view of a peer's backend: from the peer's own
-// supplier API when it has one, otherwise from what its route map and proxy
-// accounts say about that backend.
-func peerBackendView(ctx context.Context, peers []conf.Peer, origin, peer, view string, q computing.SupplierViewQuery, rawQuery string) (int, any, string) {
-	var p *conf.Peer
-	for i := range peers {
-		if peers[i].Name == peer {
-			p = &peers[i]
-		}
-	}
+// peerBackendView reads one view of a peer's backend from the peer's own
+// supplier API.
+func peerBackendView(ctx context.Context, peers []conf.Peer, origin, peer, view string, rawQuery string) (int, any, string) {
 	// A peer's log is not read through one of its backends: a node's log
 	// needs the viewer role and a backend has none to show.
-	if p == nil {
+	if view == "logs" {
+		for _, p := range peers {
+			if p.Name == peer {
+				return 200, map[string]string{"state": computing.ViewNotProvided}, ""
+			}
+		}
 		return 404, errNoSupplier, ""
 	}
-	notProvided := map[string]string{"state": computing.ViewNotProvided}
-	if view == "logs" {
-		return 200, notProvided, ""
-	}
 	path := "suppliers/" + url.PathEscape(computing.BackendSupplierID(origin)) + "/" + view
-	if data, ok, err := fetchPeerRead(ctx, peers, peer, path, rawQuery); ok && err == nil {
-		return 200, data, ""
-	}
-	failed := func(err error) (int, any, string) {
+	data, ok, err := fetchPeerRead(ctx, peers, peer, path, rawQuery)
+	switch {
+	case !ok:
+		return 404, errNoSupplier, ""
+	case err != nil:
 		return 502, map[string]string{"state": computing.ViewError, "error": peer + ": " + err.Error()}, ""
 	}
-	client := &http.Client{Timeout: 10 * time.Second}
-	switch view {
-	case "models":
-		var all struct {
-			Models []json.RawMessage `json:"models"`
-		}
-		if err := getPeerJSON(ctx, client, *p, peerAPI+"models", &all); err != nil {
-			return failed(err)
-		}
-		out := []json.RawMessage{}
-		for _, raw := range all.Models {
-			var m struct {
-				Endpoint      string `json:"endpoint"`
-				LocalEndpoint string `json:"local_endpoint"`
-			}
-			if json.Unmarshal(raw, &m) == nil && (computing.BackendOrigin(m.Endpoint) == origin || (m.LocalEndpoint != "" && computing.BackendOrigin(m.LocalEndpoint) == origin)) {
-				out = append(out, raw)
-			}
-		}
-		return 200, map[string]any{"models": out}, ""
-	case "routes":
-		var m computing.RouteMap
-		if err := getPeerJSON(ctx, client, *p, peerAPI+"routes?"+url.Values{"window": {q.Window}}.Encode(), &m); err != nil {
-			return failed(err)
-		}
-		out := computing.RouteMap{Window: m.Window, Since: m.Since, Links: []computing.RouteLink{}, Backends: []computing.RouteBackend{}}
-		for _, b := range m.Backends {
-			if b.Endpoint == origin {
-				out.Backends = append(out.Backends, b)
-			}
-		}
-		if len(out.Backends) == 0 {
-			return 404, errNoSupplier, ""
-		}
-		for _, l := range m.Links {
-			if l.Backend == origin {
-				out.Links = append(out.Links, l)
-			}
-		}
-		return 200, out, ""
-	case "accounts":
-		var report computing.ProxyAccountsReport
-		if err := getPeerJSON(ctx, client, *p, peerAPI+"proxy-accounts", &report); err != nil {
-			return failed(err)
-		}
-		out := computing.ProxyAccountsReport{Instances: []computing.ProxyInstance{}}
-		for _, inst := range report.Instances {
-			if computing.BackendOrigin(inst.Endpoint) == origin {
-				out.Instances = append(out.Instances, inst)
-			}
-		}
-		if len(out.Instances) == 0 {
-			return 200, notProvided, ""
-		}
-		return 200, out, ""
-	}
-	return 200, notProvided, ""
+	return 200, data, ""
 }

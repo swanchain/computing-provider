@@ -30,8 +30,12 @@ const (
 	ViewError       = "error"        // it should, and could not be read
 )
 
-// SupplierViews are the views every supplier is asked for.
-var SupplierViews = []string{"models", "requests", "routes", "usage", "capacity", "hardware", "accounts", "logs"}
+// SupplierViews are the views every supplier is asked for. The last five
+// are a node's own: its connection status, earnings, the platform's view of
+// it, its metrics history, and the detailed metrics of one of its models
+// (named by the model query parameter).
+var SupplierViews = []string{"models", "requests", "routes", "usage", "capacity", "hardware", "accounts", "logs",
+	"status", "earnings", "platform", "history", "model"}
 
 // Supplier is one entry of GET /inference/suppliers.
 type Supplier struct {
