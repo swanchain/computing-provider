@@ -32,6 +32,11 @@ interface EarningsChartProps {
    * component is used with provider-wide data elsewhere.
    */
   localModels?: string[];
+  /**
+   * 'node' is this node's own estimate; 'all' is Swan Inference's figure for
+   * the whole provider account, which covers every machine on it.
+   */
+  scope?: 'node' | 'all';
 }
 
 const WINDOWS = [
@@ -140,11 +145,11 @@ function segmentsFor(point: EarningsPoint, colours: ReturnType<typeof buildModel
   return named;
 }
 
-export function EarningsChart({ models, onColours, localModels, window_ }: EarningsChartProps) {
+export function EarningsChart({ models, onColours, localModels, window_, scope = 'node' }: EarningsChartProps) {
   const local = useMemo(() => (localModels && localModels.length ? new Set(localModels) : undefined), [localModels]);
   const [hovered, setHovered] = useState<number | null>(null);
   const { data, loading, error, lastUpdated } = usePolling(
-    useCallback(() => api.getEarningsHistory(window_, 'node'), [window_]),
+    useCallback(() => api.getEarningsHistory(window_, scope), [window_, scope]),
     60_000,
   );
 
@@ -197,6 +202,11 @@ export function EarningsChart({ models, onColours, localModels, window_ }: Earni
   // has to be stated: a bar priced locally and a bar read off the ledger are
   // different claims, and only the second reconciles with what is paid.
   const authoritativePoints = data?.authoritative_points ?? 0;
+  // The provider-wide figure is the platform's when it could be read; if it
+  // fell back to this node's estimate the label has to say so.
+  const scopeLabel = scope === 'all'
+    ? data?.source === 'local' ? '· all machines requested · this node’s estimate only' : '· all machines · Swan Inference figure'
+    : '· this node only · estimated';
   const allAuthoritative = points.length > 0 && authoritativePoints === points.length;
   const fromPlatform = data?.source === 'platform';
   // Subscription work is paid at the full rate only provisionally: it is
@@ -271,7 +281,7 @@ export function EarningsChart({ models, onColours, localModels, window_ }: Earni
 
   // Older inference APIs ignore scope=node and return provider-wide history.
   // Never show that response beneath a node-only label.
-  if (data && data.source !== 'local') {
+  if (scope === 'node' && data && data.source !== 'local') {
     return <div className="rounded-xl border border-amber-800/60 bg-amber-950/20 p-4 text-sm text-amber-200">Node-only earnings are unavailable from this API version.</div>;
   }
 
@@ -280,7 +290,7 @@ export function EarningsChart({ models, onColours, localModels, window_ }: Earni
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-3">
         <div>
           <h3 className="text-sm font-medium text-slate-300">
-            Earnings over time <span className="font-normal text-slate-500">· this node only · estimated</span>
+            Earnings over time <span className="font-normal text-slate-500">{scopeLabel}</span>
           </h3>
           <p className="text-xs text-slate-400">
             {loading && !data
@@ -297,7 +307,7 @@ export function EarningsChart({ models, onColours, localModels, window_ }: Earni
         </div>
       </div>
 
-      <p className="px-4 pt-3 text-xs text-slate-400">{lastUpdated ? `Fetched ${lastUpdated.toLocaleTimeString()}` : 'Loading node earnings…'} · this node only</p>
+      <p className="px-4 pt-3 text-xs text-slate-400">{lastUpdated ? `Fetched ${lastUpdated.toLocaleTimeString()}` : 'Loading earnings…'} · {scope === 'all' ? 'whole provider account' : 'this node only'}</p>
       {loading && !data ? <p role="status" className="px-4 py-6 text-sm text-slate-400">Loading earnings for this period…</p> : error && !data ? (
         <p className="px-4 py-6 text-sm text-amber-300">Could not load earnings history: {error.message}</p>
       ) : points.length === 0 ? (
@@ -466,7 +476,7 @@ export function EarningsChart({ models, onColours, localModels, window_ }: Earni
             : authoritativePoints > 0
               ? `${authoritativePoints} of ${points.length} intervals come from Swan Inference’s own figure; the rest are this node’s estimate, priced from stored history at current rates.`
               : 'This node’s own estimate, priced from its stored history at current rates — not the platform’s ledger.'}
-          {authoritativePoints > 0 &&
+          {authoritativePoints > 0 && !data?.model_split_authoritative &&
             ' The split by model is still this node’s share of served tokens: the platform reports no per-model breakdown.'}
           {(data?.restarts ?? 0) > 0 && authoritativePoints < points.length &&
             ` The counters reset ${data?.restarts} time(s) in this window, so estimated intervals are a floor.`}

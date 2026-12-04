@@ -286,7 +286,7 @@ function App() {
               <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
                 <div>
                   <h2 id="earnings-heading" className="text-xl font-semibold text-white">Usage and earnings</h2>
-                  <p className="mt-0.5 text-sm text-slate-400">Earnings: this node's own estimate, not provider payouts</p>
+                  <p className="mt-0.5 text-sm text-slate-400">{usageScope === 'all' ? 'All machines: earnings are Swan Inference’s figure for the provider account' : 'This node: earnings are its own estimate, not provider payouts'}</p>
                 </div>
                 <div className="flex flex-wrap gap-1" role="group" aria-label="Usage and earnings time range">
                   {[['24h', '24h'], ['7d', '7d'], ['30d', '30d']].map(([value, label]) => <button key={value} type="button" aria-pressed={chartWindow === value} onClick={() => setChartWindow(value)} className={`min-h-10 rounded-lg border px-3 text-sm focus-visible:outline focus-visible:outline-sky-400 ${chartWindow === value ? 'border-blue-500 bg-blue-600 text-white' : 'border-slate-700 text-slate-300 hover:bg-slate-800'}`}>{label}</button>)}
@@ -294,7 +294,7 @@ function App() {
               </div>
               <div className="grid items-start gap-4 lg:grid-cols-2">
                 <UsageChart report={usageScope === 'all' ? allUsageReport : usageReport} window_={chartWindow} models={earnings?.models} colours={modelColours} nodeName={status?.node_name} peers={status?.peers} scope={usageScope} setScope={setUsageScope} />
-                <EarningsChart window_={chartWindow} models={earnings?.models} onColours={setModelColours} />
+                <EarningsChart window_={chartWindow} models={earnings?.models} onColours={setModelColours} scope={usageScope} />
               </div>
             </section>
 

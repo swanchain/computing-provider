@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useState } from 'react';
 import { AlertCircle } from 'lucide-react';
 import type { UsePollingResult } from '../hooks/usePolling';
-import { OTHER_COLOUR, OTHER_LABEL, SERIES_COLOURS, buildModelColours, colourFor, type ModelColourMap } from '../lib/modelPalette';
+import { OTHER_COLOUR, OTHER_LABEL, SERIES_COLOURS, buildModelColours, colourFor, mergeModelColours, type ModelColourMap } from '../lib/modelPalette';
 import type { ModelEarnings, UsageSeries, UsageSource, UsageTotals } from '../types';
 
 /**
@@ -196,7 +196,7 @@ export function UsageChart({ models, colours: shared, nodeName, peers, report, w
   }, [models, windowModels]);
   // The earnings chart's map is empty when nothing earned in the window; using
   // it then would fold every model into "Other".
-  const colours = shared && shared.ordered.length > 0 ? shared : own;
+  const colours = useMemo(() => (shared ? mergeModelColours(shared, own) : own), [shared, own]);
 
   const machines = useMemo(() => (effectiveScope === 'all' ? (data?.machines ?? []) : []), [data?.machines, effectiveScope]);
   const segmentsFor = useCallback(
