@@ -504,3 +504,20 @@ After configuring your Computing Provider:
 1. [Start the provider](getting-started.md)
 2. [Choose which models to serve](models.md)
 3. [CLI reference](cli/README.md)
+
+## Other machines (`[[Peers]]`)
+
+A provider running more than one node can have one dashboard show all of them.
+Name each other node in the config of the node whose dashboard you use:
+
+```toml
+[[Peers]]
+Name = "gpu-box-2"                # shown in the dashboard
+URL = "http://127.0.0.1:19085"    # that node's API, e.g. through an SSH tunnel
+Token = ""                        # optional: that node's viewer token, needed only to read its log
+```
+
+The overview, Requests and Routing views then cover every machine, and
+Diagnostics, Proxies and Logs get a machine switch. Other machines are
+read-only here: this node only ever reads a fixed list of monitoring views from
+a peer, and each machine is changed from its own dashboard.

@@ -98,6 +98,9 @@ type ComputeNode struct {
 type Peer struct {
 	Name string `toml:"Name"` // shown in the dashboard
 	URL  string `toml:"URL"`  // its API base, e.g. http://127.0.0.1:19085
+	// Token is sent as a bearer token on every read of this peer. Optional:
+	// only the peer's log needs one, and a viewer token is enough.
+	Token string `toml:"Token"`
 }
 
 // RequestLog controls how long the per-request history kept for the

@@ -74,7 +74,7 @@ export function ConnectionStatus({ status, loading, error, lastUpdated }: Connec
       {!error && (
         <div className="ml-auto hidden text-xs text-slate-300 md:block">
           {updatedLabel(lastUpdated)}
-          {status.registered_models && ` · ${status.registered_models.length} registered`}
+          {status.registered_models && ` · ${status.registered_models.length} registered${status.peers?.length ? ' on this node' : ''}`}
         </div>
       )}
     </div>

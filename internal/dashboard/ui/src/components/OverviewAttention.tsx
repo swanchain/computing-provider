@@ -22,6 +22,8 @@ export function OverviewAttention({ hub, usage, proxies, peers, onProxies, onUsa
   for (const p of peers?.data?.peers ?? []) {
     if (p.error) issues.push({ text: `${p.name} could not be read: ${p.error}`, target: 'hub-models-heading' });
     else if (p.connected === false) issues.push({ text: `${p.name} is not connected to the hub.`, target: 'hub-models-heading' });
+    const failing = p.models.filter((m) => m.enabled && !m.local_only && m.health === 'unhealthy');
+    if (failing.length) issues.push({ text: `${p.name}: ${failing.map((m) => m.id).join(', ')} ${failing.length === 1 ? 'is' : 'are'} failing health checks.`, target: 'hub-models-heading' });
   }
     if (usage.error) issues.push({ text: 'Usage could not be refreshed. Displayed totals may be stale.', target: 'earnings-heading' });
   for (const machine of usage.data?.machines ?? []) {

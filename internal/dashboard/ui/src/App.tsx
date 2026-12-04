@@ -14,7 +14,7 @@ import {
   Settings2,
 } from 'lucide-react';
 import { refreshDashboard, usePolling } from './hooks/usePolling';
-import { api } from './api/client';
+import { api, machineApi } from './api/client';
 import { EarningsChart } from './components/EarningsChart';
 import { UsageChart } from './components/UsageChart';
 import type { ModelColourMap } from './lib/modelPalette';
@@ -39,6 +39,7 @@ import { SettingsPanel } from './components/SettingsPanel';
 import { OperationalSummary } from './components/OperationalSummary';
 import { RoutingPanel } from './components/RoutingPanel';
 import { LogsPanel } from './components/LogsPanel';
+import { MachineTabs } from './components/MachineTabs';
 
 const POLL_INTERVAL = 5000;
 type DashboardView = 'overview' | 'diagnostics' | 'transactions' | 'routing' | 'proxies' | 'logs' | 'settings';
@@ -60,6 +61,7 @@ function viewFromHash(): DashboardView {
 
 function App() {
   const [selectedModelId, setSelectedModelId] = useState<string | null>(null);
+  const [selectedModelMachine, setSelectedModelMachine] = useState<string | null>(null);
   // One model-colour map for the usage and earnings charts, owned by the
   // earnings chart, so a model is the same colour in both.
   const [modelColours, setModelColours] = useState<ModelColourMap | null>(null);
@@ -122,6 +124,22 @@ function App() {
   const routeReport = usePolling(useCallback(() => api.getRoutes(routeWindow, usageScope), [routeWindow, usageScope]), 15_000);
   const allUsageReport = usePolling(useCallback(() => (usageScope === 'all' ? api.getUsageHistory(chartWindow, 'all') : Promise.resolve(null)), [chartWindow, usageScope]), 60_000);
   const peersReport = usePolling(useCallback(() => (hasPeers ? api.getPeers() : Promise.resolve(null)), [hasPeers]), 30_000);
+  // Diagnostics, Proxies and Logs show one machine at a time: this node, or a
+  // peer read through it. The same reads feed the same panels either way.
+  const [pickedMachine, setViewMachine] = useState<string | null>(null);
+  const viewMachine = pickedMachine && status?.peers?.includes(pickedMachine) ? pickedMachine : null;
+  const perMachineView = activeView === 'diagnostics' || activeView === 'proxies' || activeView === 'logs';
+  const peerOn = viewMachine && perMachineView ? viewMachine : null;
+  const peerApi = useMemo(() => machineApi(peerOn), [peerOn]);
+  const none = useCallback(() => Promise.resolve(null), []);
+  const peerMetrics = usePolling(useMemo(() => (peerOn ? peerApi.getMetrics : none), [peerOn, peerApi, none]), POLL_INTERVAL);
+  const peerStatus = usePolling(useMemo(() => (peerOn ? peerApi.getStatus : none), [peerOn, peerApi, none]), POLL_INTERVAL);
+  const peerEarnings = usePolling(useMemo(() => (peerOn ? peerApi.getEarnings : none), [peerOn, peerApi, none]), POLL_INTERVAL);
+  const peerModels = usePolling(useMemo(() => (peerOn ? peerApi.getModels : none), [peerOn, peerApi, none]), POLL_INTERVAL);
+  const peerRequestMgmt = usePolling(useMemo(() => (peerOn ? peerApi.getRequestManagement : none), [peerOn, peerApi, none]), POLL_INTERVAL);
+  const peerHub = usePolling(useMemo(() => (peerOn ? peerApi.getHubModels : none), [peerOn, peerApi, none]), 120_000);
+  const peerProxy = usePolling(useMemo(() => (peerOn ? peerApi.getProxyAccounts : none), [peerOn, peerApi, none]), 60_000);
+  const peerUsage = usePolling(useCallback(() => (peerOn ? peerApi.getUsageHistory(chartWindow) : Promise.resolve(null)), [peerOn, peerApi, chartWindow]), 60_000);
   // Per-model earnings in the chart's window, for the table's earned column:
   // the same series the earnings chart draws, summed per model.
   const earningsWindow = usePolling(useCallback(() => api.getEarningsHistory(chartWindow, usageScope), [chartWindow, usageScope]), 60_000);
@@ -165,11 +183,28 @@ function App() {
   };
 
   const closeAuthDialog = useCallback(() => setShowAuthDialog(false), []);
-  const closeModelDetail = useCallback(() => setSelectedModelId(null), []);
+  const closeModelDetail = useCallback(() => { setSelectedModelId(null); setSelectedModelMachine(null); }, []);
   const handleAuthenticated = useCallback(() => {
     setAuthenticated(true);
     setShowAuthDialog(false);
   }, []);
+
+  const dx = peerOn ? {
+    metrics: peerMetrics.data, metricsLoading: peerMetrics.loading, metricsError: peerMetrics.error,
+    status: peerStatus.data, statusLoading: peerStatus.loading, statusError: peerStatus.error, refetchStatus: peerStatus.refetch,
+    earnings: peerEarnings.data, earningsLoading: peerEarnings.loading, earningsError: peerEarnings.error,
+    models: peerModels.data, modelsLoading: peerModels.loading, modelsError: peerModels.error, refetchModels: peerModels.refetch,
+    requestMgmt: peerRequestMgmt.data, requestMgmtLoading: peerRequestMgmt.loading, requestMgmtError: peerRequestMgmt.error,
+    hubReport: peerHub as typeof hubReport, proxyReport: peerProxy as typeof proxyReport, usage: peerUsage.data,
+  } : {
+    metrics, metricsLoading, metricsError,
+    status, statusLoading, statusError, refetchStatus,
+    earnings, earningsLoading, earningsError,
+    models, modelsLoading, modelsError, refetchModels,
+    requestMgmt, requestMgmtLoading, requestMgmtError,
+    hubReport, proxyReport, usage: usageReport.data,
+  };
+  const machineTabs = <MachineTabs nodeName={status?.node_name} peers={status?.peers ?? []} machine={viewMachine} onChange={setViewMachine} />;
 
   const handleViewChange = (view: DashboardView) => {
     if (activeView === 'settings' && view !== 'settings' && settingsDirty) {
@@ -318,6 +353,7 @@ function App() {
               onUnlock={() => setShowAuthDialog(true)}
               onRefresh={refetchModels}
               onModelClick={setSelectedModelId}
+              onPeerModelClick={(machine, id) => { setSelectedModelMachine(machine); setSelectedModelId(id); }}
               onShowLocal={() => handleViewChange('diagnostics')}
               nodeName={status?.node_name}
               peers={usageScope === 'all' ? peersReport.data?.peers : undefined}
@@ -329,45 +365,47 @@ function App() {
           <div className="space-y-5">
             <div>
               <h2 className="text-xl font-semibold text-white">Diagnostics</h2>
-              <p className="mt-0.5 text-sm text-slate-400">Every model including local-only ones, GPU, the platform's view of this node, request controls and history.</p>
+              <p className="mt-0.5 text-sm text-slate-400">Every model including local-only ones, GPU, the platform's view of {peerOn ?? 'this node'}, request controls and history.</p>
             </div>
+            {machineTabs}
             <MetricsPanel
-              metrics={metrics}
-              loading={metricsLoading}
-              error={metricsError}
-              earnings={earnings}
-              earningsError={earningsError}
-              earningsLoading={earningsLoading}
+              metrics={dx.metrics}
+              loading={dx.metricsLoading}
+              error={dx.metricsError}
+              earnings={dx.earnings}
+              earningsError={dx.earningsError}
+              earningsLoading={dx.earningsLoading}
             />
-            {hasPeers && <PeerMachinesPanel peers={peersReport.data?.peers} error={peersReport.error} loading={peersReport.loading} />}
+            {hasPeers && !peerOn && <PeerMachinesPanel peers={peersReport.data?.peers} error={peersReport.error} loading={peersReport.loading} />}
               <details className="mt-3 rounded-lg border border-slate-800 bg-slate-900/40" onToggle={(event) => setShowMix(event.currentTarget.open)}>
                 <summary className="min-h-10 cursor-pointer px-3 py-2 text-sm text-slate-300 focus-visible:outline focus-visible:outline-sky-400">Session mix by model <span className="ml-1 text-slate-500">· since restart</span></summary>
-                {showMix && <div className="border-t border-slate-800 p-3"><ModelDistribution earnings={earnings} loading={earningsLoading && !earnings} error={earningsError} /></div>}
+                {showMix && <div className="border-t border-slate-800 p-3"><ModelDistribution earnings={dx.earnings} loading={dx.earningsLoading && !dx.earnings} error={dx.earningsError} /></div>}
               </details>
 
             <section aria-labelledby="operations-heading">
               <div className="mb-2">
-                <h2 id="operations-heading" className="text-xl font-semibold text-white">This node</h2>
+                <h2 id="operations-heading" className="text-xl font-semibold text-white">{peerOn ?? 'This node'}</h2>
               </div>
               <div className="grid items-start gap-4 lg:grid-cols-2">
                   <ModelsPanel
                     compact
-                    models={models?.models ?? []}
-                    healthLog={models?.health_log}
-                    prices={models?.prices ?? {}}
-                    summary={models?.summary}
-                    drops={status?.registration_drops}
-                    capacity={models?.capacity}
-                    concurrency={requestMgmt?.concurrency_limiter}
-                    loading={modelsLoading}
-                    error={modelsError}
-                    onRefresh={refetchModels}
-                    onModelClick={setSelectedModelId}
+                    models={dx.models?.models ?? []}
+                    healthLog={dx.models?.health_log}
+                    prices={dx.models?.prices ?? {}}
+                    summary={dx.models?.summary}
+                    drops={dx.status?.registration_drops}
+                    capacity={dx.models?.capacity}
+                    concurrency={dx.requestMgmt?.concurrency_limiter}
+                    loading={dx.modelsLoading}
+                    error={dx.modelsError}
+                    onRefresh={dx.refetchModels}
+                    onModelClick={(id) => { setSelectedModelMachine(peerOn); setSelectedModelId(id); }}
                     authenticated={authenticated}
                     onUnlock={() => setShowAuthDialog(true)}
+                    readOnly={!!peerOn}
                   />
 
-                <GPUPanel gpus={metrics?.gpu_metrics ?? []} loading={metricsLoading} error={metricsError} />
+                <GPUPanel gpus={dx.metrics?.gpu_metrics ?? []} loading={dx.metricsLoading} error={dx.metricsError} />
               </div>
             </section>
 
@@ -375,33 +413,33 @@ function App() {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 id="provider-health-heading" className="text-xl font-semibold text-white">Provider overview</h2>
                 <OperationalSummary
-                  status={status}
-                  metrics={metrics}
-                  models={models}
-                  loading={statusLoading || metricsLoading || modelsLoading}
+                  status={dx.status}
+                  metrics={dx.metrics}
+                  models={dx.models}
+                  loading={dx.statusLoading || dx.metricsLoading || dx.modelsLoading}
                   dataIssues={[
-                    { label: 'connection', error: statusError },
-                    { label: 'metrics', error: metricsError },
-                    { label: 'models', error: modelsError },
-                    { label: 'request controls', error: requestMgmtError },
-                    { label: 'earnings', error: earningsError },
+                    { label: 'connection', error: dx.statusError },
+                    { label: 'metrics', error: dx.metricsError },
+                    { label: 'models', error: dx.modelsError },
+                    { label: 'request controls', error: dx.requestMgmtError },
+                    { label: 'earnings', error: dx.earningsError },
                   ]}
                 />
               </div>
               <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-400">
-                <span>{status?.registered_models?.length ?? '—'} registered to hub</span>
-                <span>{models ? models.models.filter((m) => m.local_only).length : '—'} local-only models</span>
+                <span>{dx.status?.registered_models?.length ?? '—'} registered to hub</span>
+                <span>{dx.models ? dx.models.models.filter((m) => m.local_only).length : '—'} local-only models</span>
               </div>
             </section>
 
             <section aria-label="Platform listings and request controls" className="grid items-start gap-5 lg:grid-cols-2">
-              <HubModelsPanel report={hubReport} peers={peersReport.data?.peers} />
-              <RequestManagementPanel data={requestMgmt} loading={requestMgmtLoading} error={requestMgmtError} onOpenSettings={() => handleViewChange('settings')} />
+              <HubModelsPanel report={dx.hubReport} peers={peersReport.data?.peers} />
+              <RequestManagementPanel data={dx.requestMgmt} loading={dx.requestMgmtLoading} error={dx.requestMgmtError} onOpenSettings={peerOn ? undefined : () => handleViewChange('settings')} />
             </section>
 
             <details className="rounded-xl border border-slate-800 bg-slate-900/60" onToggle={(event) => setShowPerformance(event.currentTarget.open)}>
               <summary className="min-h-12 cursor-pointer px-5 py-4 font-semibold text-white focus-visible:outline focus-visible:outline-sky-400">Performance history <span className="ml-2 text-sm font-normal text-slate-400">Latency, success rate, and throughput</span></summary>
-              {showPerformance && <div className="border-t border-slate-800 p-3"><HistoricalChart /></div>}
+              {showPerformance && <div className="border-t border-slate-800 p-3"><HistoricalChart machine={peerOn} /></div>}
             </details>
           </div>
         )}
@@ -415,19 +453,23 @@ function App() {
             <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-2">
               <h2 id="proxies-heading" className="text-xl font-semibold text-white">Proxies</h2>
               <div className="min-w-0 text-sm text-slate-300 sm:text-right">
-                <p>{hasPeers && `${status?.node_name || 'This node'}: `}{status?.registered_models?.length ?? '—'} models registered to hub · {models ? models.models.filter((m) => m.local_only).length : '—'} local-only models</p>
-                <p className="mt-1">Client gateway: <span className="break-all font-mono text-sky-200">{usageReport.data?.local_gateway || 'not reported'}</span></p>
+                <p>{hasPeers && `${peerOn ?? (dx.status?.node_name || 'This node')}: `}{dx.status?.registered_models?.length ?? '—'} models registered to hub · {dx.models ? dx.models.models.filter((m) => m.local_only).length : '—'} local-only models</p>
+                <p className="mt-1">Client gateway: <span className="break-all font-mono text-sky-200">{dx.usage?.local_gateway || 'not reported'}</span></p>
               </div>
             </div>
-            <ProxyAccountsPanel report={proxyReport} />
-            {models && <ModelPlacementBoard models={models.models} registered={status?.registered_models} onChanged={() => { void refetchModels(); void refetchStatus(); }} />}
-            {modelsError && <p role="status" className="text-sm text-amber-200">Model routes could not be refreshed.{models ? ' Showing previous routes.' : ''}</p>}
-            {models ? <ProxyRoutingPanel models={models.models} /> : <p className="text-sm text-slate-400">{modelsLoading ? 'Loading model routes…' : 'Model routes unavailable.'}</p>}
+            {machineTabs}
+            <ProxyAccountsPanel report={dx.proxyReport} machine={peerOn} />
+            {dx.models && !peerOn && <ModelPlacementBoard models={dx.models.models} registered={dx.status?.registered_models} onChanged={() => { void dx.refetchModels(); void dx.refetchStatus(); }} />}
+            {dx.modelsError && <p role="status" className="text-sm text-amber-200">Model routes could not be refreshed.{dx.models ? ' Showing previous routes.' : ''}</p>}
+            {dx.models ? <ProxyRoutingPanel models={dx.models.models} /> : <p className="text-sm text-slate-400">{dx.modelsLoading ? 'Loading model routes…' : 'Model routes unavailable.'}</p>}
           </section>
         )}
 
-        {activeView === 'logs' && <LogsPanel />}
+        {activeView === 'logs' && <div className="space-y-4">{machineTabs}<LogsPanel key={peerOn ?? ''} machine={peerOn} /></div>}
 
+        {activeView === 'settings' && hasPeers && (
+          <p className="mb-4 text-sm text-slate-400">These are the settings of this node{status?.node_name ? ` (${status.node_name})` : ''}. {(status?.peers ?? []).join(', ')} {(status?.peers?.length ?? 0) > 1 ? 'are' : 'is'} configured from {(status?.peers?.length ?? 0) > 1 ? 'their own dashboards' : 'its own dashboard'}.</p>
+        )}
         {activeView === 'settings' && (
           <SettingsPanel
             authenticated={authenticated}
@@ -445,7 +487,7 @@ function App() {
         </div>
       </footer>
 
-      {selectedModelId && <ModelDetailPanel modelId={selectedModelId} onClose={closeModelDetail} />}
+      {selectedModelId && <ModelDetailPanel modelId={selectedModelId} machine={selectedModelMachine} onClose={closeModelDetail} />}
 
       <AuthDialog
         open={showAuthDialog}

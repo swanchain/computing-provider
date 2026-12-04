@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -23,6 +24,9 @@ func getPeerJSON(ctx context.Context, client *http.Client, p conf.Peer, path str
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(p.URL, "/")+path, nil)
 	if err != nil {
 		return err
+	}
+	if p.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+p.Token)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -135,6 +139,39 @@ func fetchPeerRequests(ctx context.Context, peers []conf.Peer, name string, quer
 		}
 		err = getPeerJSON(ctx, &http.Client{Timeout: 10 * time.Second}, p, path, &page)
 		return page, true, err
+	}
+	return nil, false, nil
+}
+
+// peerReads are the read-only API paths the dashboard may read from a peer,
+// relative to /api/v1/computing/inference/. A model ID is one escaped path
+// segment. Nothing that changes a node is here, and nothing can be added by
+// the caller: the path must match one of these exactly.
+var peerReads = regexp.MustCompile(`^(status|metrics|metrics/history|models|models/[^/?#]+(/(health|metrics))?|health|` +
+	`request-management|ratelimit|concurrency|retries|earnings|earnings/history|usage/history|hub/models|` +
+	`proxy-accounts|routes|requests|logs)$`)
+
+// peerReadNeedsViewer are the peer reads that need the viewer role on this
+// node, as the same read of this node does.
+var peerReadNeedsViewer = map[string]bool{"logs": true}
+
+// fetchPeerRead reads one allowlisted path from a named peer. escapedPath is
+// the path after /inference/ exactly as the caller escaped it. ok is false
+// when no peer has that name or the path is not a permitted read.
+func fetchPeerRead(ctx context.Context, peers []conf.Peer, name, escapedPath, rawQuery string) (body json.RawMessage, ok bool, err error) {
+	if !peerReads.MatchString(escapedPath) || strings.Contains(escapedPath, "..") {
+		return nil, false, nil
+	}
+	for _, p := range peers {
+		if p.Name != name {
+			continue
+		}
+		path := "/api/v1/computing/inference/" + escapedPath
+		if rawQuery != "" {
+			path += "?" + rawQuery
+		}
+		err = getPeerJSON(ctx, &http.Client{Timeout: 20 * time.Second}, p, path, &body)
+		return body, true, err
 	}
 	return nil, false, nil
 }

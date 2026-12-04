@@ -1,15 +1,17 @@
 import { useState, useEffect, useRef } from 'react';
 import { X, CheckCircle, XCircle, AlertCircle, Activity, Clock, Zap, CircleDollarSign } from 'lucide-react';
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts';
-import { api } from '../api/client';
+import { machineApi } from '../api/client';
 import type { ModelDetailedMetrics, RequestLog } from '../types';
 
 interface ModelDetailPanelProps {
   modelId: string;
+  /** Another machine's model, read through this node; empty for this node. */
+  machine?: string | null;
   onClose: () => void;
 }
 
-export function ModelDetailPanel({ modelId, onClose }: ModelDetailPanelProps) {
+export function ModelDetailPanel({ modelId, machine, onClose }: ModelDetailPanelProps) {
   const [data, setData] = useState<ModelDetailedMetrics | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -58,7 +60,7 @@ export function ModelDetailPanel({ modelId, onClose }: ModelDetailPanelProps) {
       setLoading(true);
       setError(null);
       try {
-        const result = await api.getModelMetrics(modelId);
+        const result = await machineApi(machine).getModelMetrics(modelId);
         setData(result);
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Failed to load model metrics');
@@ -69,7 +71,7 @@ export function ModelDetailPanel({ modelId, onClose }: ModelDetailPanelProps) {
     fetchData();
     const interval = setInterval(fetchData, 5000);
     return () => clearInterval(interval);
-  }, [modelId]);
+  }, [modelId, machine]);
 
   const formatTime = (timeStr: string) => {
     if (!timeStr) return '-';

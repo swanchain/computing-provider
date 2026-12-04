@@ -31,6 +31,8 @@ interface Props {
   onUnlock: () => void;
   onRefresh: () => void;
   onModelClick?: (modelId: string) => void;
+  /** Opens the same detail view for a model on another machine. */
+  onPeerModelClick?: (machine: string, modelId: string) => void;
   onShowLocal: () => void;
   /** This node's name, for the machine column. */
   nodeName?: string;
@@ -116,7 +118,7 @@ function RecentCell({ hubModel }: { hubModel?: HubModel }) {
   );
 }
 
-export function HubModelsTable({ models, hub, hubError, capacity, concurrency, drops, autoDisabled, earned, earnedWindow, loading, error, authenticated, onUnlock, onRefresh, onModelClick, onShowLocal, nodeName, peers }: Props) {
+export function HubModelsTable({ models, hub, hubError, capacity, concurrency, drops, autoDisabled, earned, earnedWindow, loading, error, authenticated, onUnlock, onRefresh, onModelClick, onPeerModelClick, onShowLocal, nodeName, peers }: Props) {
   const [editing, setEditing] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [actionError, setActionError] = useState('');
@@ -193,7 +195,7 @@ export function HubModelsTable({ models, hub, hubError, capacity, concurrency, d
                 <div className="flex items-start gap-2.5">
                   <span aria-hidden="true" className={`mt-1.5 h-2.5 w-2.5 flex-shrink-0 rounded-full ${!r.model.enabled ? 'bg-slate-500' : peerHealthy(r.model) ? 'bg-emerald-400' : 'bg-rose-400'}`} />
                   <span className="min-w-0">
-                    <span className="block break-all font-mono text-[13px] text-slate-100">{r.model.id}</span>
+                    <button type="button" onClick={() => onPeerModelClick?.(r.machine, r.model.id)} className="block break-all text-left font-mono text-[13px] text-slate-100 hover:text-sky-200 focus-visible:outline focus-visible:outline-sky-400" aria-label={`View details for ${r.model.id} on ${r.machine}`}>{r.model.id}</button>
                     <span className="block text-xs text-slate-500">{r.model.state} · managed on {r.machine}</span>
                   </span>
                 </div>
@@ -211,7 +213,7 @@ export function HubModelsTable({ models, hub, hubError, capacity, concurrency, d
                     <span className="flex items-center gap-2.5">
                       <span aria-hidden="true" className={`h-2.5 w-2.5 flex-shrink-0 rounded-full ${!r.model.enabled ? 'bg-slate-500' : peerHealthy(r.model) ? 'bg-emerald-400' : 'bg-rose-400'}`} />
                       <span className="min-w-0">
-                        <span className="block break-all font-mono text-[13px] text-slate-100">{r.model.id}</span>
+                        <button type="button" onClick={() => onPeerModelClick?.(r.machine, r.model.id)} className="block break-all text-left font-mono text-[13px] text-slate-100 hover:text-sky-200 focus-visible:outline focus-visible:outline-sky-400" aria-label={`View details for ${r.model.id} on ${r.machine}`}>{r.model.id}</button>
                         <span className="block text-xs text-slate-500">{r.model.state}{r.model.health && r.model.health !== 'healthy' ? ` · ${r.model.health}` : ''}</span>
                       </span>
                     </span>
