@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/filswan/go-mcs-sdk/mcs/api/common/logs"
@@ -44,7 +45,15 @@ const (
 	MsgTypeBenchmarkResponse MessageType = "benchmark_response"  // Benchmark test results to server
 	MsgTypeNotice            MessageType = "notice"              // Operational notice from Swan Inference for the operator
 	MsgTypeCancel            MessageType = "cancel"              // Swan Inference abandoned a request; stop serving it
+	// MsgTypeStreamKeepalive tells Swan Inference a stream is still being
+	// worked on while the backend sends SSE comments rather than chunks.
+	MsgTypeStreamKeepalive MessageType = "stream_keepalive"
 )
+
+// streamKeepaliveInterval is the most often one stream sends a keepalive. The
+// hub's inactivity window is tens of seconds; forwarding every comment line
+// would add traffic and say nothing more.
+const streamKeepaliveInterval = 5 * time.Second
 
 // Message is the base WebSocket message structure
 type Message struct {
@@ -179,6 +188,9 @@ type AckPayload struct {
 	// after processing the register, which can differ from what was sent: IDs
 	// are canonicalised on arrival and an unknown model is dropped silently.
 	RegisteredModels []string `json:"registered_models,omitempty"`
+	// StreamKeepalive says the hub understands stream_keepalive. Without it
+	// none are sent: an older hub would log each one as an unknown type.
+	StreamKeepalive bool `json:"stream_keepalive,omitempty"`
 }
 
 // UpgradeAdvisory is the upgrade half of the register ack.
@@ -373,6 +385,10 @@ type InferenceClient struct {
 	hubModels        []string         // what the hub says this connection serves
 	upgradeAdvisory  *UpgradeAdvisory // newer release announced by the hub, if any
 	upgradeLoggedFor string           // Latest already logged, so reconnects do not repeat it
+	// hubStreamKeepalive: the hub's register ack said it accepts
+	// stream_keepalive. Cleared on every register, so a reconnect to an older
+	// hub stops them.
+	hubStreamKeepalive atomic.Bool
 
 	// Heartbeat ack tracking
 	lastHeartbeatAck time.Time // Last time we received an ack for a heartbeat
@@ -1217,6 +1233,7 @@ func probeEndpointEngine(client *http.Client, endpoint string) string {
 }
 
 func (c *InferenceClient) register() error {
+	c.hubStreamKeepalive.Store(false)
 	// Detect GPU hardware and cache it for heartbeat messages
 	hardware := DetectGPUHardware()
 	c.hardware = hardware
@@ -1586,6 +1603,9 @@ func (c *InferenceClient) handleMessage(msg Message) {
 			c.mu.Unlock()
 			logs.GetLogger().Infof("Registration successful: %s", payload.Message)
 			c.recordHubView(payload)
+			if payload.StreamKeepalive {
+				c.hubStreamKeepalive.Store(true)
+			}
 
 			// Send current model health immediately after first registration so the hub
 			// has up-to-date health status. Without this, health updates that fired
@@ -1808,7 +1828,18 @@ func (c *InferenceClient) handleStreamingInference(ctx context.Context, requestI
 		return c.sendStreamChunk(requestID, chunk, done)
 	}
 
-	// Execute streaming inference
+	// Execute streaming inference. While the backend is still prefilling or
+	// reasoning, an upstream proxy sends SSE comments rather than chunks; the
+	// hub sees none of those, so they are passed on as keepalives, or the hub
+	// would cancel a stream that is still being worked on.
+	var lastKeepalive time.Time
+	ctx = withStreamKeepalive(ctx, func() {
+		if !c.hubStreamKeepalive.Load() || time.Since(lastKeepalive) < streamKeepaliveInterval {
+			return
+		}
+		lastKeepalive = time.Now()
+		c.sendStreamKeepalive(requestID)
+	})
 	result := c.streamingInferenceHandler(ctx, requestID, payload, sendChunk)
 
 	latency := time.Since(startTime).Milliseconds()
@@ -1938,6 +1969,26 @@ func (c *InferenceClient) sendStreamChunk(requestID string, chunk []byte, done b
 		return fmt.Errorf("send buffer full: timed out after 5s")
 	case <-c.stopCh:
 		return fmt.Errorf("client stopped")
+	}
+}
+
+// sendStreamKeepalive queues a keepalive if there is room. It never waits: a
+// keepalive that cannot be sent at once is worth nothing, and the stream it
+// belongs to must not stall behind it.
+func (c *InferenceClient) sendStreamKeepalive(requestID string) {
+	payloadBytes, err := json.Marshal(struct {
+		RequestID string `json:"request_id"`
+	}{requestID})
+	if err != nil {
+		return
+	}
+	msgBytes, err := json.Marshal(Message{Type: MsgTypeStreamKeepalive, RequestID: requestID, Payload: payloadBytes})
+	if err != nil {
+		return
+	}
+	select {
+	case c.send <- msgBytes:
+	default:
 	}
 }
 

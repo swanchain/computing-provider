@@ -1512,6 +1512,13 @@ func (s *InferenceService) streamFromDockerModelContext(ctx context.Context, end
 			continue
 		}
 
+		// A comment line (": keep-alive", ": OPENROUTER PROCESSING") is the
+		// backend saying it is still working; the caller may pass that on.
+		if strings.HasPrefix(line, ":") {
+			streamKeepaliveFrom(ctx)()
+			continue
+		}
+
 		// Parse SSE format: "data: {...}" or "data: [DONE]"
 		if !strings.HasPrefix(line, "data: ") {
 			continue
