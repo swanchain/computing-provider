@@ -58,12 +58,12 @@ type InferenceMetrics struct {
 	// Request history (circular buffer)
 	requestHistory []RequestMetric
 	// requestSink persists each request, when a store is attached.
-	requestSink    func(RequestMetric)
+	requestSink func(RequestMetric)
 	// requestEndObservers see each routed request's outcome; see OnRequestEnd.
 	requestEndObservers []func(RequestMetric)
 	observersMu         sync.RWMutex
-	historyMu      sync.RWMutex
-	maxHistorySize int
+	historyMu           sync.RWMutex
+	maxHistorySize      int
 }
 
 // ModelMetrics tracks metrics for a specific model
