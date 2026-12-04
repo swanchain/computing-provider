@@ -112,7 +112,6 @@ function App() {
 
   const hubReport = usePolling(useCallback(() => api.getHubModels(), []), 120_000);
   const proxyReport = usePolling(useCallback(() => api.getProxyAccounts(), []), 60_000);
-  const routeReport = usePolling(useCallback(() => api.getRoutes(routeWindow), [routeWindow]), 15_000);
   const usageReport = usePolling(useCallback(() => api.getUsageHistory(chartWindow, 'node'), [chartWindow]), 60_000);
   // The usage chart can cover every machine; the attention strip and the
   // Proxies view keep reading this node's own usage.
@@ -120,6 +119,7 @@ function App() {
   const [pickedUsageScope, setUsageScope] = useState<'node' | 'all' | null>(null);
   const hasPeers = (status?.peers?.length ?? 0) > 0;
   const usageScope = pickedUsageScope ?? (hasPeers ? 'all' : 'node');
+  const routeReport = usePolling(useCallback(() => api.getRoutes(routeWindow, usageScope), [routeWindow, usageScope]), 15_000);
   const allUsageReport = usePolling(useCallback(() => (usageScope === 'all' ? api.getUsageHistory(chartWindow, 'all') : Promise.resolve(null)), [chartWindow, usageScope]), 60_000);
   const peersReport = usePolling(useCallback(() => (hasPeers ? api.getPeers() : Promise.resolve(null)), [hasPeers]), 30_000);
   // Per-model earnings in the chart's window, for the table's earned column:
@@ -408,14 +408,14 @@ function App() {
 
         {activeView === 'transactions' && <RequestHistoryPanel models={models?.models ?? []} peers={peersReport.data?.peers} />}
 
-        {activeView === 'routing' && <RoutingPanel report={routeReport} window={routeWindow} onWindowChange={setRouteWindow} />}
+        {activeView === 'routing' && <RoutingPanel report={routeReport} window={routeWindow} onWindowChange={setRouteWindow} scope={hasPeers ? usageScope : undefined} onScopeChange={setUsageScope} nodeName={status?.node_name} />}
 
         {activeView === 'proxies' && (
           <section aria-labelledby="proxies-heading" className="space-y-6">
             <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-2">
               <h2 id="proxies-heading" className="text-xl font-semibold text-white">Proxies</h2>
               <div className="min-w-0 text-sm text-slate-300 sm:text-right">
-                <p>{status?.registered_models?.length ?? '—'} models registered to hub · {models ? models.models.filter((m) => m.local_only).length : '—'} local-only models</p>
+                <p>{hasPeers && `${status?.node_name || 'This node'}: `}{status?.registered_models?.length ?? '—'} models registered to hub · {models ? models.models.filter((m) => m.local_only).length : '—'} local-only models</p>
                 <p className="mt-1">Client gateway: <span className="break-all font-mono text-sky-200">{usageReport.data?.local_gateway || 'not reported'}</span></p>
               </div>
             </div>

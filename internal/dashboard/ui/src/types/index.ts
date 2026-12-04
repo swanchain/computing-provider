@@ -591,9 +591,13 @@ export interface RouteMap {
   since: string;
   links: RouteLink[];
   backends: RouteBackend[];
+  /** Set when every machine was asked for (scope=all). */
+  machines?: string[];
+  errors?: Record<string, string>;
 }
 
 export interface RouteLink {
+  machine?: string;
   source: string;
   model: string;
   backend: string;
@@ -607,6 +611,7 @@ export interface RouteLink {
 }
 
 export interface RouteBackend {
+  machine?: string;
   endpoint: string;
   roles: string[];
   models: string[];
