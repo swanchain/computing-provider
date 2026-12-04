@@ -599,6 +599,23 @@ func runDaemon(cctx *cli.Context) error {
 		c.JSON(200, inferenceService.Routes(c.DefaultQuery("window", "15m")))
 	})
 
+	// Request history across this node and its peers, with any number of
+	// machines, models and sources, merged newest first. Read-only, like
+	// /requests; each machine is read with the single-value filters it knows.
+	router.GET("/inference/requests/merged", func(c *gin.Context) {
+		limit, _ := strconv.Atoi(c.DefaultQuery("limit", "25"))
+		offset, _ := strconv.Atoi(c.DefaultQuery("offset", "0"))
+		page, err := mergeRequests(c.Request.Context(), inferenceService.QueryRequestHistory, localMachineName(), conf.GetConfig().Peers, mergedQuery{
+			Machines: c.QueryArray("machine"), Models: c.QueryArray("model"), Sources: c.QueryArray("source"),
+			Limit: limit, Offset: offset,
+		})
+		if err != nil {
+			c.JSON(400, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(200, page)
+	})
+
 	// Request history endpoint
 	router.GET("/inference/requests", func(c *gin.Context) {
 		limit, err := strconv.Atoi(c.DefaultQuery("limit", "100"))
@@ -938,6 +955,15 @@ func fetchPeerUsage(ctx context.Context, peers []conf.Peer, duration string) (ma
 		}
 	}
 	return got, errs
+}
+
+// localMachineName is how this node appears among the machines: its
+// NodeName, or "this node" when none is set.
+func localMachineName() string {
+	if n := conf.GetConfig().API.NodeName; n != "" {
+		return n
+	}
+	return "this node"
 }
 
 func peerNames(peers []conf.Peer) []string {

@@ -365,6 +365,8 @@ export interface HubModelView {
 }
 
 export interface RequestLog {
+  /** Which machine served it; set on the merged history only. */
+  machine?: string;
   request_id: string;
   model: string;
   start_time: string;
@@ -399,6 +401,16 @@ export interface RequestHistoryResponse {
   total: number;
   limit: number;
   offset: number;
+}
+
+/** Request history across this node and its peers, merged newest first. */
+export interface MergedRequestHistory extends RequestHistoryResponse {
+  /** Every machine that can be chosen: this node first, then each peer. */
+  machines: string[];
+  /** How many of the newest matching rows can be paged through; 0 = no limit. */
+  max_depth: number;
+  /** Machines that could not be read, with why. */
+  errors?: Record<string, string>;
 }
 
 export interface HistoricalDataPoint {

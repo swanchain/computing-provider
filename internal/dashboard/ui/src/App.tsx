@@ -115,9 +115,11 @@ function App() {
   const usageReport = usePolling(useCallback(() => api.getUsageHistory(chartWindow, 'node'), [chartWindow]), 60_000);
   // The usage chart can cover every machine; the attention strip and the
   // Proxies view keep reading this node's own usage.
-  const [usageScope, setUsageScope] = useState<'node' | 'all'>('node');
-  const allUsageReport = usePolling(useCallback(() => (usageScope === 'all' ? api.getUsageHistory(chartWindow, 'all') : Promise.resolve(null)), [chartWindow, usageScope]), 60_000);
+  // All machines by default when there are any; null until the operator picks.
+  const [pickedUsageScope, setUsageScope] = useState<'node' | 'all' | null>(null);
   const hasPeers = (status?.peers?.length ?? 0) > 0;
+  const usageScope = pickedUsageScope ?? (hasPeers ? 'all' : 'node');
+  const allUsageReport = usePolling(useCallback(() => (usageScope === 'all' ? api.getUsageHistory(chartWindow, 'all') : Promise.resolve(null)), [chartWindow, usageScope]), 60_000);
   const peersReport = usePolling(useCallback(() => (hasPeers ? api.getPeers() : Promise.resolve(null)), [hasPeers]), 30_000);
   // Per-model earnings in the chart's window, for the table's earned column:
   // the same series the earnings chart draws, summed per model.
@@ -390,7 +392,7 @@ function App() {
             </section>
 
             <section aria-label="Platform listings and request controls" className="grid items-start gap-5 lg:grid-cols-2">
-              <HubModelsPanel report={hubReport} />
+              <HubModelsPanel report={hubReport} peers={peersReport.data?.peers} />
               <RequestManagementPanel data={requestMgmt} loading={requestMgmtLoading} error={requestMgmtError} onOpenSettings={() => handleViewChange('settings')} />
             </section>
 
@@ -401,7 +403,7 @@ function App() {
           </div>
         )}
 
-        {activeView === 'transactions' && <RequestHistoryPanel models={models?.models ?? []} nodeName={status?.node_name} peers={peersReport.data?.peers} />}
+        {activeView === 'transactions' && <RequestHistoryPanel models={models?.models ?? []} peers={peersReport.data?.peers} />}
 
         {activeView === 'routing' && <RoutingPanel report={routeReport} window={routeWindow} onWindowChange={setRouteWindow} />}
 

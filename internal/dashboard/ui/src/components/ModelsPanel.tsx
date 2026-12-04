@@ -222,7 +222,9 @@ export function ModelsPanel({ models, healthLog, prices, loading, error, onRefre
     );
   }
 
-  const isHealthy = (model: ModelStatus) => model.health_string === 'healthy';
+  // A local-only model is never health-checked, so its hub health is always
+  // unknown; it is ready unless its last local request failed.
+  const isHealthy = (model: ModelStatus) => model.local_only ? model.local_health !== 'unreachable' : model.health_string === 'healthy';
   // A model whose local backend is down is served to the hub but not to local
   // clients, so it needs attention even while its hub endpoint is healthy.
   const localDown = (model: ModelStatus) => model.local_health === 'unreachable';
