@@ -306,6 +306,9 @@ func (s *RequestStore) Query(q RequestHistoryQuery) (RequestHistoryPage, error) 
 				tx = tx.Where("source = ?", q.Source)
 			}
 		}
+		if q.Backend != "" {
+			tx = tx.Where("backend_endpoint = ?", q.Backend)
+		}
 		return tx
 	}
 

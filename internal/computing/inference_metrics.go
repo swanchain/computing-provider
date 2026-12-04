@@ -58,12 +58,12 @@ type InferenceMetrics struct {
 	// Request history (circular buffer)
 	requestHistory []RequestMetric
 	// requestSink persists each request, when a store is attached.
-	requestSink    func(RequestMetric)
+	requestSink func(RequestMetric)
 	// requestEndObservers see each routed request's outcome; see OnRequestEnd.
 	requestEndObservers []func(RequestMetric)
 	observersMu         sync.RWMutex
-	historyMu      sync.RWMutex
-	maxHistorySize int
+	historyMu           sync.RWMutex
+	maxHistorySize      int
 }
 
 // ModelMetrics tracks metrics for a specific model
@@ -491,6 +491,10 @@ type RequestHistoryQuery struct {
 	Offset int    // records to skip, most recent first
 	Model  string // empty matches every model
 	Source string // empty matches every source
+	// Backend is a backend origin such as http://localhost:30000; empty
+	// matches every request. Only requests recorded as sent to that backend
+	// match, so probes and rows older than route recording do not.
+	Backend string
 }
 
 // RequestHistoryPage is one page of history plus the size of the full result,
@@ -547,6 +551,9 @@ func (m *InferenceMetrics) QueryRequestHistory(q RequestHistoryQuery) RequestHis
 			continue
 		}
 		if !matchesSource(req, q.Source) {
+			continue
+		}
+		if q.Backend != "" && req.BackendEndpoint != q.Backend {
 			continue
 		}
 		if page.Total >= q.Offset && len(page.Requests) < q.Limit {
