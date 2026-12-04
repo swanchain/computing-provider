@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 
 	"github.com/swanchain/computing-provider-v2/conf"
@@ -51,5 +52,33 @@ func TestFetchPeerNodes(t *testing.T) {
 	}
 	if got[2].Error == "" || got[2].Connected != nil {
 		t.Fatalf("dead peer should be reported with its error: %+v", got[2])
+	}
+}
+
+func TestFetchPeerRequestsForwardsOnlyFilters(t *testing.T) {
+	var gotPath, gotQuery string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotQuery = r.URL.Path, r.URL.RawQuery
+		w.Write([]byte(`{"requests":[],"total":81,"limit":25,"offset":0}`))
+	}))
+	defer srv.Close()
+	peers := []conf.Peer{{Name: "nova-gb10", URL: srv.URL}}
+
+	q := url.Values{"limit": {"25"}, "model": {"Qwen/Qwen4-35B-A3B"}, "source": {"hub"}, "url": {"http://elsewhere"}, "token": {"x"}}
+	page, ok, err := fetchPeerRequests(context.Background(), peers, "nova-gb10", q)
+	if !ok || err != nil {
+		t.Fatalf("ok=%v err=%v", ok, err)
+	}
+	if gotPath != "/api/v1/computing/inference/requests" {
+		t.Fatalf("path %q", gotPath)
+	}
+	if gotQuery != "limit=25&model=Qwen%2FQwen4-35B-A3B&source=hub" {
+		t.Fatalf("forwarded query %q, want only the filters", gotQuery)
+	}
+	if string(page) != `{"requests":[],"total":81,"limit":25,"offset":0}` {
+		t.Fatalf("page %s", page)
+	}
+	if _, ok, _ := fetchPeerRequests(context.Background(), peers, "unknown", q); ok {
+		t.Fatal("read a peer that is not configured")
 	}
 }
