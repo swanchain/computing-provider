@@ -623,10 +623,20 @@ Provider communicates with Swan Inference using typed JSON messages:
 | `register` | → Server | Register with model list and auth token |
 | `inference` | ← Server | Incoming inference request |
 | `stream_chunk` / `stream_end` | → Server | Streaming response |
+| `stream_keepalive` | → Server | Stream still being worked on: the backend sent an SSE comment (`: keep-alive`) instead of a chunk. At most one per 5 s per stream, and only to a hub whose register `ack` carries `stream_keepalive: true` |
 | `warmup` | ← Server | Pre-load model (sends `max_tokens: 1` request) |
 | `heartbeat` | → Server | Liveness with metrics |
 | `notice` | ← Server | Operational notice, forwarded to the operator's configured `[Alerts]` transports |
 | `ack` | Both | Acknowledgment |
+
+**Keepalives.** A backend behind a proxy such as OpenRouter sends SSE comment
+lines while it prefills a long prompt or reasons, and no chunk. Comments are
+never forwarded as chunks (the hub would pass them on to the consumer), so
+without `stream_keepalive` the hub saw a silent stream and cancelled it as
+`inactivity_timeout` while the backend was still generating. A keepalive
+extends only the hub's inactivity window after the first chunk; it does not
+count as a first token. It is sent only when the hub's register ack says it
+accepts one, so an older hub never sees the unknown type.
 
 **Request kinds.** One `inference` message carries chat, image, embedding and
 transcription requests alike. A hub that says which sets `operation` to the
