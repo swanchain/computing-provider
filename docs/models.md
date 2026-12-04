@@ -42,6 +42,15 @@ one of these exactly, and must also match your inference server's
 `--served-model-name` — a mismatch anywhere in that chain is the most common
 reason a healthy-looking provider receives no requests.
 
+**Report cached tokens.** vLLM and SGLang both reuse a cached prompt prefix
+without being asked, but report it in `usage.prompt_tokens_details.cached_tokens`
+only when started with `--enable-prompt-tokens-details` (vLLM) or
+`--enable-cache-report` (SGLang). Without the flag every request is counted as
+uncached input, so repeated long prompts are faster on your node and still
+recorded at the full input figure. `models serve` passes the flag for you; add
+it yourself to a server you start by hand. To check, send the same long prompt
+twice and look for a non-zero `cached_tokens` on the second answer.
+
 Related commands:
 
 ```bash
