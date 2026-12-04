@@ -16,7 +16,7 @@ import type {
   LogSettings,
   RequestLimitSettings,
   DashboardModel,
-  SettingsSaveResult, ProxyAccountsReport, RouteMap, LogLevel, LogsResponse } from '../types';
+  SettingsSaveResult, ProxyAccountsReport, RouteMap, LogLevel, LogsResponse, PeerNode } from '../types';
 
 const API_BASE = '/api/v1/computing/inference';
 const TOKEN_KEY = 'computing-provider-control-token';
@@ -91,6 +91,7 @@ export const api = {
   // Metrics
   getMetrics: () => fetchJson<InferenceMetrics>('/metrics'),
   getStatus: () => fetchJson<ConnectionStatus>('/status'),
+  getPeers: () => fetchJson<{ peers: PeerNode[] }>('/peers'),
 
   // Models
   getModels: () => fetchJson<ModelsResponse>('/models'),

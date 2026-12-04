@@ -26,6 +26,7 @@ import { HubModelsTable } from './components/HubModelsTable';
 import { HubModelsPanel } from './components/HubModelsPanel';
 import { ProxyAccountsPanel, ProxyRoutingPanel } from './components/ProxyAccountsPanel';
 import { ModelPlacementBoard } from './components/ModelPlacementBoard';
+import { PeerMachinesPanel } from './components/PeerMachinesPanel';
 import { OverviewAttention } from './components/OverviewAttention';
 import { RequestManagementPanel } from './components/RequestManagementPanel';
 import { ConnectionStatus } from './components/ConnectionStatus';
@@ -112,6 +113,12 @@ function App() {
   const proxyReport = usePolling(useCallback(() => api.getProxyAccounts(), []), 60_000);
   const routeReport = usePolling(useCallback(() => api.getRoutes(routeWindow), [routeWindow]), 15_000);
   const usageReport = usePolling(useCallback(() => api.getUsageHistory(chartWindow, 'node'), [chartWindow]), 60_000);
+  // The usage chart can cover every machine; the attention strip and the
+  // Proxies view keep reading this node's own usage.
+  const [usageScope, setUsageScope] = useState<'node' | 'all'>('node');
+  const allUsageReport = usePolling(useCallback(() => (usageScope === 'all' ? api.getUsageHistory(chartWindow, 'all') : Promise.resolve(null)), [chartWindow, usageScope]), 60_000);
+  const hasPeers = (status?.peers?.length ?? 0) > 0;
+  const peersReport = usePolling(useCallback(() => (hasPeers ? api.getPeers() : Promise.resolve(null)), [hasPeers]), 30_000);
   // Per-model earnings in the chart's window, for the table's earned column:
   // the same series the earnings chart draws, summed per model.
   const earningsWindow = usePolling(useCallback(() => api.getEarningsHistory(chartWindow, 'node'), [chartWindow]), 60_000);
@@ -277,14 +284,14 @@ function App() {
               <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
                 <div>
                   <h2 id="earnings-heading" className="text-xl font-semibold text-white">Usage and earnings</h2>
-                  <p className="mt-0.5 text-sm text-slate-400">This node · estimated earnings, not provider payouts</p>
+                  <p className="mt-0.5 text-sm text-slate-400">Earnings: this node's own estimate, not provider payouts</p>
                 </div>
                 <div className="flex flex-wrap gap-1" role="group" aria-label="Usage and earnings time range">
                   {[['24h', '24h'], ['7d', '7d'], ['30d', '30d']].map(([value, label]) => <button key={value} type="button" aria-pressed={chartWindow === value} onClick={() => setChartWindow(value)} className={`min-h-10 rounded-lg border px-3 text-sm focus-visible:outline focus-visible:outline-sky-400 ${chartWindow === value ? 'border-blue-500 bg-blue-600 text-white' : 'border-slate-700 text-slate-300 hover:bg-slate-800'}`}>{label}</button>)}
                 </div>
               </div>
               <div className="grid items-start gap-4 lg:grid-cols-2">
-                <UsageChart report={usageReport} window_={chartWindow} models={earnings?.models} colours={modelColours} nodeName={status?.node_name} />
+                <UsageChart report={usageScope === 'all' ? allUsageReport : usageReport} window_={chartWindow} models={earnings?.models} colours={modelColours} nodeName={status?.node_name} peers={status?.peers} scope={usageScope} setScope={setUsageScope} />
                 <EarningsChart window_={chartWindow} models={earnings?.models} onColours={setModelColours} />
               </div>
             </section>
@@ -307,6 +314,8 @@ function App() {
               onModelClick={setSelectedModelId}
               onShowLocal={() => handleViewChange('diagnostics')}
             />
+
+            {hasPeers && <PeerMachinesPanel peers={peersReport.data?.peers} error={peersReport.error} loading={peersReport.loading} />}
 
               <MetricsPanel
                 metrics={metrics}

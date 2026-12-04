@@ -619,3 +619,25 @@ export interface LogsResponse {
   partial?: string;
   files: string[];
 }
+
+/** One model as another of the provider's machines reports it. */
+export interface PeerModel {
+  id: string;
+  state: string;
+  health: string;
+  enabled: boolean;
+  local_only: boolean;
+}
+
+/** Another of the provider's machines, read through its own API. */
+export interface PeerNode {
+  name: string;
+  /** Set when the peer, or part of it, could not be read. */
+  error?: string;
+  node_name?: string;
+  version?: string;
+  connected?: boolean;
+  registered_models: string[];
+  hub_registered_models: string[];
+  models: PeerModel[];
+}
