@@ -131,7 +131,7 @@ export function HubModelsTable({ models, hub, hubError, capacity, concurrency, d
   const healthy = (m: ModelStatus) => m.enabled && m.health_string === 'healthy';
   // Rows the operator has to act on come first; a model the platform does
   // not list is flagged in its Hub cell but sorts with the others, by traffic.
-  const needsLook = (m: ModelStatus) => !healthy(m) || Boolean(autoDisabled?.[m.id]);
+  const needsLook = (m: ModelStatus) => (m.enabled && !healthy(m)) || Boolean(autoDisabled?.[m.id]);
   const recentTotal = (m: ModelStatus) => {
     const h = hubByID.get(m.id);
     return h ? h.recent_success_count + h.recent_failure_count : 0;
@@ -140,9 +140,11 @@ export function HubModelsTable({ models, hub, hubError, capacity, concurrency, d
   // read every morning; it folds into one row until asked for. Only when the
   // platform's counts could be read: without them every model looks quiet,
   // and a node cut off from the hub would show an empty table.
-  const quiet = hubKnown ? rows.filter((m) => !needsLook(m) && !notListed.has(m.id) && recentTotal(m) === 0 && !(earned?.[m.id])) : [];
-  const shown = showQuiet ? rows : rows.filter((m) => !quiet.includes(m));
-  const ordered = [...shown].sort((a, b) => Number(needsLook(b)) - Number(needsLook(a)) || recentTotal(b) - recentTotal(a) || a.id.localeCompare(b.id));
+  // Disabled models, and ones that served nothing recently, fold into one
+  // row until asked for: the platform's "not listed" for an idle model is
+  // already in the attention strip and need not fill the table.
+  const quiet = hubKnown ? rows.filter((m) => !needsLook(m) && (!m.enabled || (recentTotal(m) === 0 && !(earned?.[m.id])))) : rows.filter((m) => !m.enabled);
+  const quietNotListed = quiet.filter((m) => m.enabled && notListed.has(m.id)).length;
 
   const toggle = async (model: ModelStatus) => {
     if (!authenticated) { onUnlock(); return; }
@@ -161,6 +163,23 @@ export function HubModelsTable({ models, hub, hubError, capacity, concurrency, d
   // Other machines' hub models, read-only: they are managed on their machine.
   const peerRows = (peers ?? []).flatMap((p) => p.models.filter((m) => !m.local_only && (m.enabled || p.hub_registered_models.includes(m.id))).map((m) => ({ machine: p.name, model: m, onHub: p.hub_registered_models.includes(m.id) })));
   const multi = (peers?.length ?? 0) > 0;
+  type Entry = { kind: 'local'; model: ModelStatus } | { kind: 'peer'; r: (typeof peerRows)[number] };
+  const peerLook = (r: (typeof peerRows)[number]) => r.model.enabled && !peerHealthy(r.model);
+  const peerRecent = (r: (typeof peerRows)[number]) => {
+    const h = hubByID.get(r.model.id);
+    return h ? h.recent_success_count + h.recent_failure_count : 0;
+  };
+  // One list for every machine, so a busy model elsewhere is not pushed to
+  // the bottom below this node's idle ones.
+  const entries: Entry[] = [
+    ...rows.filter((m) => showQuiet || !quiet.includes(m)).map((model) => ({ kind: 'local' as const, model })),
+    ...peerRows.map((r) => ({ kind: 'peer' as const, r })),
+  ].sort((a, b) => {
+    const look = (e: Entry) => Number(e.kind === 'local' ? needsLook(e.model) : peerLook(e.r));
+    const recent = (e: Entry) => (e.kind === 'local' ? recentTotal(e.model) : peerRecent(e.r));
+    const id = (e: Entry) => (e.kind === 'local' ? e.model.id : e.r.model.id);
+    return look(b) - look(a) || recent(b) - recent(a) || id(a).localeCompare(id(b));
+  });
   const cols = multi ? 7 : 6;
   const here = nodeName ?? 'this node';
   const unhealthyCount = rows.filter((m) => m.enabled && !healthy(m)).length + peerRows.filter((r) => r.model.enabled && !peerHealthy(r.model)).length;
@@ -169,6 +188,42 @@ export function HubModelsTable({ models, hub, hubError, capacity, concurrency, d
     if (hubByID.get(r.model.id)?.offered) return <span className="text-emerald-300">● offered</span>;
     return r.onHub ? <span className="text-slate-300">● registered</span> : <span className="text-slate-500">○ not on the hub</span>;
   };
+  const peerCard = (r: (typeof peerRows)[number]) => (
+              <li key={`${r.machine}/${r.model.id}`} className={`px-4 py-3 ${r.model.enabled && !peerHealthy(r.model) ? 'bg-rose-950/20' : ''}`}>
+                <div className="flex items-start gap-2.5">
+                  <span aria-hidden="true" className={`mt-1.5 h-2.5 w-2.5 flex-shrink-0 rounded-full ${!r.model.enabled ? 'bg-slate-500' : peerHealthy(r.model) ? 'bg-emerald-400' : 'bg-rose-400'}`} />
+                  <span className="min-w-0">
+                    <span className="block break-all font-mono text-[13px] text-slate-100">{r.model.id}</span>
+                    <span className="block text-xs text-slate-500">{r.model.state} · managed on {r.machine}</span>
+                  </span>
+                </div>
+                <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
+                  <div><dt className="text-slate-500">Hub</dt><dd>{peerHubCell(r)}</dd></div>
+                  <div><dt className="text-slate-500">Machine</dt><dd className="font-mono text-slate-300">{r.machine}</dd></div>
+                  <div><dt className="text-slate-500">Recent requests</dt><dd className="font-mono"><RecentCell hubModel={hubByID.get(r.model.id)} /></dd></div>
+                  <div><dt className="text-slate-500">Earned · {earnedWindow}</dt><dd className="font-mono">{amountCell(earned?.[r.model.id])}</dd></div>
+                </dl>
+              </li>
+  );
+  const peerRow = (r: (typeof peerRows)[number]) => (
+                <tr key={`${r.machine}/${r.model.id}`} className={`border-t border-slate-800 ${r.model.enabled && !peerHealthy(r.model) ? 'bg-rose-950/20' : ''}`}>
+                  <td className="px-4 py-2.5">
+                    <span className="flex items-center gap-2.5">
+                      <span aria-hidden="true" className={`h-2.5 w-2.5 flex-shrink-0 rounded-full ${!r.model.enabled ? 'bg-slate-500' : peerHealthy(r.model) ? 'bg-emerald-400' : 'bg-rose-400'}`} />
+                      <span className="min-w-0">
+                        <span className="block break-all font-mono text-[13px] text-slate-100">{r.model.id}</span>
+                        <span className="block text-xs text-slate-500">{r.model.state}{r.model.health && r.model.health !== 'healthy' ? ` · ${r.model.health}` : ''}</span>
+                      </span>
+                    </span>
+                  </td>
+                  <td className="px-3 py-2.5 whitespace-nowrap text-xs text-slate-300">{r.machine}</td>
+                  <td className="px-3 py-2.5 whitespace-nowrap">{peerHubCell(r)}</td>
+                  <td className="px-3 py-2.5 whitespace-nowrap text-xs text-slate-600">—</td>
+                  <td className="px-3 py-2.5 text-right whitespace-nowrap font-mono text-[13px]"><RecentCell hubModel={hubByID.get(r.model.id)} /></td>
+                  <td className="px-3 py-2.5 text-right whitespace-nowrap font-mono text-[13px]">{amountCell(earned?.[r.model.id])}</td>
+                  <td className="px-4 py-2.5 text-right text-xs text-slate-500" title={`Enable, disable and limits are set on ${r.machine} itself`}>on {r.machine}</td>
+                </tr>
+  );
   const amountCell = (amount?: number) => amount == null ? <span className="text-slate-500">—</span> : amount === 0 ? <span className="text-slate-500">$0</span> : usd.format(amount);
 
   return (
@@ -201,7 +256,9 @@ export function HubModelsTable({ models, hub, hubError, capacity, concurrency, d
               read at 390 px, and a scrolling box for it still let the page
               itself scroll sideways. */}
           <ul className="divide-y divide-slate-800 md:hidden" aria-label="Models offered to the hub">
-            {ordered.map((model) => {
+            {entries.map((e) => {
+              if (e.kind === 'peer') return peerCard(e.r);
+              const model = e.model;
               const hubModel = hubByID.get(model.id);
               const pulled = autoDisabled?.[model.id];
               const attention = needsLook(model);
@@ -237,27 +294,10 @@ export function HubModelsTable({ models, hub, hubError, capacity, concurrency, d
                 </li>
               );
             })}
-            {peerRows.map((r) => (
-              <li key={`${r.machine}/${r.model.id}`} className={`px-4 py-3 ${r.model.enabled && !peerHealthy(r.model) ? 'bg-rose-950/20' : ''}`}>
-                <div className="flex items-start gap-2.5">
-                  <span aria-hidden="true" className={`mt-1.5 h-2.5 w-2.5 flex-shrink-0 rounded-full ${!r.model.enabled ? 'bg-slate-500' : peerHealthy(r.model) ? 'bg-emerald-400' : 'bg-rose-400'}`} />
-                  <span className="min-w-0">
-                    <span className="block break-all font-mono text-[13px] text-slate-100">{r.model.id}</span>
-                    <span className="block text-xs text-slate-500">{r.model.state} · managed on {r.machine}</span>
-                  </span>
-                </div>
-                <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
-                  <div><dt className="text-slate-500">Hub</dt><dd>{peerHubCell(r)}</dd></div>
-                  <div><dt className="text-slate-500">Machine</dt><dd className="font-mono text-slate-300">{r.machine}</dd></div>
-                  <div><dt className="text-slate-500">Recent requests</dt><dd className="font-mono"><RecentCell hubModel={hubByID.get(r.model.id)} /></dd></div>
-                  <div><dt className="text-slate-500">Earned · {earnedWindow}</dt><dd className="font-mono">{amountCell(earned?.[r.model.id])}</dd></div>
-                </dl>
-              </li>
-            ))}
             {quiet.length > 0 && (
               <li className="px-4 py-2 text-xs text-slate-400">
                 <button type="button" onClick={() => setShowQuiet((v) => !v)} className="min-h-9 hover:text-slate-200 focus-visible:outline focus-visible:outline-sky-400" aria-expanded={showQuiet}>
-                  {showQuiet ? 'Hide' : 'Show'} {quiet.length} healthy model{quiet.length === 1 ? '' : 's'} with no recent traffic
+                  {showQuiet ? 'Hide' : 'Show'} {quiet.length} disabled or idle model{quiet.length === 1 ? '' : 's'}{quietNotListed ? ` · ${quietNotListed} not listed by the platform` : ''}
                 </button>
               </li>
             )}
@@ -277,7 +317,9 @@ export function HubModelsTable({ models, hub, hubError, capacity, concurrency, d
               </tr>
             </thead>
             <tbody>
-              {ordered.map((model) => {
+              {entries.map((e) => {
+                if (e.kind === 'peer') return peerRow(e.r);
+                const model = e.model;
                 const hubModel = hubByID.get(model.id);
                 const pulled = autoDisabled?.[model.id];
                 const attention = needsLook(model);
@@ -341,30 +383,11 @@ export function HubModelsTable({ models, hub, hubError, capacity, concurrency, d
                   ),
                 ];
               })}
-              {peerRows.map((r) => (
-                <tr key={`${r.machine}/${r.model.id}`} className={`border-t border-slate-800 ${r.model.enabled && !peerHealthy(r.model) ? 'bg-rose-950/20' : ''}`}>
-                  <td className="px-4 py-2.5">
-                    <span className="flex items-center gap-2.5">
-                      <span aria-hidden="true" className={`h-2.5 w-2.5 flex-shrink-0 rounded-full ${!r.model.enabled ? 'bg-slate-500' : peerHealthy(r.model) ? 'bg-emerald-400' : 'bg-rose-400'}`} />
-                      <span className="min-w-0">
-                        <span className="block break-all font-mono text-[13px] text-slate-100">{r.model.id}</span>
-                        <span className="block text-xs text-slate-500">{r.model.state}{r.model.health && r.model.health !== 'healthy' ? ` · ${r.model.health}` : ''}</span>
-                      </span>
-                    </span>
-                  </td>
-                  <td className="px-3 py-2.5 whitespace-nowrap text-xs text-slate-300">{r.machine}</td>
-                  <td className="px-3 py-2.5 whitespace-nowrap">{peerHubCell(r)}</td>
-                  <td className="px-3 py-2.5 whitespace-nowrap text-xs text-slate-600">—</td>
-                  <td className="px-3 py-2.5 text-right whitespace-nowrap font-mono text-[13px]"><RecentCell hubModel={hubByID.get(r.model.id)} /></td>
-                  <td className="px-3 py-2.5 text-right whitespace-nowrap font-mono text-[13px]">{amountCell(earned?.[r.model.id])}</td>
-                  <td className="px-4 py-2.5 text-right text-xs text-slate-500" title={`Enable, disable and limits are set on ${r.machine} itself`}>on {r.machine}</td>
-                </tr>
-              ))}
               {quiet.length > 0 && (
                 <tr className="border-t border-slate-800">
                   <td colSpan={cols} className="px-4 py-2 text-xs text-slate-400">
                     <button type="button" onClick={() => setShowQuiet((v) => !v)} className="min-h-9 hover:text-slate-200 focus-visible:outline focus-visible:outline-sky-400" aria-expanded={showQuiet}>
-                      {showQuiet ? 'Hide' : 'Show'} {quiet.length} healthy model{quiet.length === 1 ? '' : 's'} with no recent traffic
+                      {showQuiet ? 'Hide' : 'Show'} {quiet.length} disabled or idle model{quiet.length === 1 ? '' : 's'}{quietNotListed ? ` · ${quietNotListed} not listed by the platform` : ''}
                     </button>
                   </td>
                 </tr>
