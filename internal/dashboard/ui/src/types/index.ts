@@ -206,6 +206,8 @@ export interface ConnectionStatus {
   active_models: string[];
   /** Models this node registers with Swan Inference. */
   registered_models?: string[];
+  /** The hub's own list of this node's models, from the register ack. */
+  hub_registered_models?: string[] | null;
   /** This node's configured name. */
   node_name?: string;
   /** Names of this provider's other nodes whose usage can be combined here. */

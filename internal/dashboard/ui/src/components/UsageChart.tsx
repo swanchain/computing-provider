@@ -1,5 +1,4 @@
 import { useCallback, useMemo, useState } from 'react';
-import { AlertCircle } from 'lucide-react';
 import type { UsePollingResult } from '../hooks/usePolling';
 import { OTHER_COLOUR, OTHER_LABEL, SERIES_COLOURS, buildModelColours, colourFor, mergeModelColours, type ModelColourMap } from '../lib/modelPalette';
 import type { ModelEarnings, UsageSeries, UsageSource, UsageTotals } from '../types';
@@ -144,7 +143,6 @@ interface UsageChartProps {
   report: UsePollingResult<UsageSeries | null>;
   window_: string;
   scope?: 'node' | 'all';
-  setScope?: (scope: 'node' | 'all') => void;
   /** Lifetime per-model earnings, the fallback ranking before `colours` arrives. */
   models?: ModelEarnings[];
   /** The earnings chart's colour map; used as-is so a model matches in both. */
@@ -155,11 +153,13 @@ interface UsageChartProps {
   peers?: string[];
 }
 
-export function UsageChart({ models, colours: shared, nodeName, peers, report, window_, scope = 'node', setScope }: UsageChartProps) {
+export function UsageChart({ models, colours: shared, nodeName, peers, report, window_, scope = 'node' }: UsageChartProps) {
   const hasPeers = (peers?.length ?? 0) > 0;
   // Without peers there is only this node to show.
   const effectiveScope = hasPeers ? scope : 'node';
-  const [view, setView] = useState<'model' | 'source' | 'machine'>('model');
+  const [pickedView, setView] = useState<'model' | 'source' | 'machine'>('model');
+  // Split by machine only means something across machines.
+  const view = effectiveScope === 'node' && pickedView === 'machine' ? 'model' : pickedView;
   const [hovered, setHovered] = useState<number | null>(null);
   const { data, loading, error, lastUpdated } = report;
 
@@ -283,22 +283,6 @@ export function UsageChart({ models, colours: shared, nodeName, peers, report, w
     ? formatBucket(active.timestamp, bucketSeconds, true)
     : (WINDOWS.find((w) => w.id === window_)?.label ?? window_);
 
-  // The legend names models that appear in this window, not every model ever.
-  const legendModels = (() => {
-    const present = new Set(
-      Object.keys(windowModels).filter((m) => {
-        const t = sumAll(windowModels[m]);
-        return t.tokens_in + t.tokens_out > 0;
-      }),
-    );
-    const entries: { key: string; label: string; colour: string; title?: string }[] = colours.ordered
-      .filter((m) => present.has(m))
-      .map((m) => ({ key: m, label: m, colour: colourFor(colours, m) }));
-    if ([...present].some((m) => !colours.colours.has(m))) {
-      entries.push({ key: '__other', label: OTHER_LABEL, colour: OTHER_COLOUR });
-    }
-    return entries;
-  })();
 
   const unmeasured = (data?.endpoints ?? []).filter((e) => !e.measured);
   const all = data ? sumAll(data.totals) : null;
@@ -328,26 +312,6 @@ export function UsageChart({ models, colours: shared, nodeName, peers, report, w
           </p>
         </div>
         <div className="flex flex-wrap gap-1">
-          {hasPeers && (
-            <div className="flex gap-1" role="group" aria-label="Machines covered">
-              {(['all', 'node'] as const).map((sc) => (
-                <button
-                  key={sc}
-                  type="button"
-                  onClick={() => {
-                    setScope?.(sc);
-                    if (sc === 'node' && view === 'machine') setView('model');
-                  }}
-                  aria-pressed={scope === sc}
-                  className={`rounded-lg px-3 py-1.5 text-xs font-medium transition focus:outline-none focus:ring-2 focus:ring-blue-500 ${
-                    scope === sc ? 'bg-slate-700 text-white' : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
-                  }`}
-                >
-                  {sc === 'all' ? 'All machines' : 'This node'}
-                </button>
-              ))}
-            </div>
-          )}
           <div className="flex gap-1" role="group" aria-label="Split bars by">
             {(effectiveScope === 'all' ? (['model', 'source', 'machine'] as const) : (['model', 'source'] as const)).map((v) => (
               <button
@@ -385,15 +349,12 @@ export function UsageChart({ models, colours: shared, nodeName, peers, report, w
             {summarySegments.some((s) => s.tokensIn + s.tokensOut > 0) ? (
               <ul className="mt-1 space-y-0.5 text-[11px]">
                 {summarySegments.map((s) => (
-                  <li key={s.key} title={s.title}>
+                  <li key={s.key} title={[s.title, s.detail].filter(Boolean).join(' · ') || undefined}>
                     <div className="flex items-center gap-2">
                       <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-sm" style={{ backgroundColor: s.colour }} />
                       <span className="min-w-0 flex-1 truncate text-slate-300">{s.label}</span>
                       <span className="shrink-0 font-mono text-slate-400">{inOut(s)}</span>
                     </div>
-                    {/* Its own line: at half width, a right-aligned column cut
-                        off the direct share, which is the part worth reading. */}
-                    {s.detail && <div className="pl-4 font-mono text-[10px] text-slate-500">{s.detail}</div>}
                   </li>
                 ))}
               </ul>
@@ -455,18 +416,7 @@ export function UsageChart({ models, colours: shared, nodeName, peers, report, w
             <span>{points[points.length - 1] && formatBucket(points[points.length - 1].timestamp, bucketSeconds, true)}</span>
           </div>
 
-          <ul className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs" aria-label={view === 'model' ? 'Models in this chart' : 'Sources in this chart'}>
-            {(view === 'source'
-              ? SERIES.map((s) => ({ key: s.key, label: s.label, colour: s.colour, title: s.title }))
-              : view === 'machine' && machines.length > 0
-                ? machines.filter((m) => !m.error).map((m, k) => ({ key: 'machine:' + m.name, label: m.self ? `${m.name} (this node)` : m.name, colour: SERIES_COLOURS[k] ?? OTHER_COLOUR, title: undefined as string | undefined }))
-                : legendModels
-            ).map((s) => (
-              <li key={s.key} className="flex min-w-0 items-center gap-1.5" title={s.title}>
-                <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-sm" style={{ backgroundColor: s.colour }} />
-                <span className="break-all text-slate-400">{s.label}</span>
-              </li>
-            ))}
+          <ul className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs" aria-label="Bar key">
             <li className="flex items-center gap-1.5 text-slate-500">
               <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-sm" style={{ backgroundColor: OTHER_COLOUR }} />
               output
@@ -477,35 +427,30 @@ export function UsageChart({ models, colours: shared, nodeName, peers, report, w
         </div>
       )}
 
-      <div className="flex items-start gap-2 border-t border-slate-800 px-4 py-3 text-xs text-slate-400">
-        <AlertCircle aria-hidden="true" size={14} className="mt-px shrink-0" />
-        <div className="space-y-1">
-          <p className="leading-5">
+      <details className="border-t border-slate-800 px-4 text-xs text-slate-400">
+        <summary className="min-h-10 cursor-pointer py-2.5">
+          About these numbers
+          {unmeasured.length > 0 && <span className="text-slate-500"> · {unmeasured.length} backend{unmeasured.length === 1 ? '' : 's'} not measured</span>}
+        </summary>
+        <div className="space-y-2 pb-3 leading-5">
+          <p>
             {effectiveScope === 'all'
-              ? 'Provider account · reporting machines only.'
-              : 'This node only. The earnings chart uses this node’s stored history and shows an estimate, not a payout.'}
-          </p>
-          <details>
-            <summary className="min-h-10 cursor-pointer py-2">How usage is measured · input estimates</summary>
-            <p className="leading-5">
-            Bars are total tokens: output solid, input light. Direct input (≥) is a floor — the model server’s
-            prompt counter skips cache hits, so the real figure can only be higher. Only hub traffic is eligible for platform earnings.
+              ? 'Every machine on the provider account that could be read.'
+              : `This node${nodeName ? ` (${nodeName})` : ''} only.`}
+            {' '}Bars are total tokens: output solid, input light. Direct input (≥) is a floor — the model server’s
+            prompt counter skips cache hits. Only hub traffic is eligible for platform earnings. Hover a row for its split by source.
             {data?.local_gateway && (
               <>
                 {' '}Point local clients at <span className="font-mono text-slate-300">{data.local_gateway}</span> to
                 record them as local rather than direct.
               </>
             )}
-            </p>
-          </details>
+          </p>
           {machines.filter((m) => m.error).map((m) => (
-            <details key={m.name} className="text-amber-200">
-              <summary className="cursor-pointer py-2">{m.name}: usage unavailable · technical details</summary>
-              <p className="break-words">{m.error}</p>
-            </details>
+            <p key={m.name} className="break-words text-amber-200">{m.name}: usage unavailable — {m.error}</p>
           ))}
           {unmeasured.length > 0 && (
-            <p className="text-amber-300/90">
+            <p>
               Direct usage is not measured for{' '}
               {unmeasured.map((e, i) => (
                 <span key={e.endpoint}>
@@ -517,7 +462,7 @@ export function UsageChart({ models, colours: shared, nodeName, peers, report, w
             </p>
           )}
         </div>
-      </div>
+      </details>
     </div>
   );
 }

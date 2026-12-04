@@ -773,7 +773,11 @@ func runDaemon(cctx *cli.Context) error {
 	// platform's offerings and may not be credited; nothing else shows it.
 	// The accounts behind each CLIProxyAPI instance: plan, usage windows,
 	// cooldowns and credential expiry, read from the proxies themselves.
-	sensitiveRouter.GET("/proxy-accounts", func(c *gin.Context) {
+	// Open like the other monitoring reads: it carries no credentials (API
+	// keys are masked to their last four characters), and an operator checking
+	// whether a sign-in is cooling down should not have to unlock first. The
+	// actions below still need the operator token.
+	router.GET("/inference/proxy-accounts", func(c *gin.Context) {
 		c.JSON(200, inferenceService.ProxyAccounts(c.Request.Context()))
 	})
 
