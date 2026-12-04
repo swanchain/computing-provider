@@ -385,6 +385,32 @@ func runDaemon(cctx *cli.Context) error {
 		}
 	})
 
+	// Everything serving models that this node can show: its own backends,
+	// whatever engine runs them, and the provider's other nodes. Each answers
+	// the same views, so the dashboard reads one shape for all of them.
+	router.GET("/inference/suppliers", func(c *gin.Context) {
+		suppliers := inferenceService.BackendSuppliers(localMachineName())
+		suppliers = append(suppliers, nodeSuppliers(fetchPeerNodes(c.Request.Context(), conf.GetConfig().Peers))...)
+		c.JSON(200, gin.H{"suppliers": suppliers, "views": computing.SupplierViews})
+	})
+	// One view of one supplier. The ID holds a URL for a backend, so it is
+	// sent as a single escaped path segment.
+	router.GET("/inference/suppliers/:id/:view", func(c *gin.Context) {
+		id, view := c.Param("id"), c.Param("view")
+		// A node's log needs the viewer role, as this node's own log does.
+		if view == "logs" && strings.HasPrefix(id, computing.SupplierNode+":") {
+			if viewer(c); c.IsAborted() {
+				return
+			}
+		}
+		limit, _ := strconv.Atoi(c.DefaultQuery("limit", "25"))
+		offset, _ := strconv.Atoi(c.DefaultQuery("offset", "0"))
+		status, body := supplierView(c.Request.Context(), inferenceService, conf.GetConfig().Peers, id, view, computing.SupplierViewQuery{
+			Limit: limit, Offset: offset, Model: c.Query("model"), Source: c.Query("source"), Window: c.DefaultQuery("window", "15m"),
+		}, c.Request.URL.RawQuery)
+		c.JSON(status, body)
+	})
+
 	// Model management endpoints
 	router.GET("/inference/models", func(c *gin.Context) {
 		models := inferenceService.GetAllModels()
