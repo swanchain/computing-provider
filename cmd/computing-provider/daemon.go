@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -335,6 +334,12 @@ func runDaemon(cctx *cli.Context) error {
 			"peers":     peerNames(conf.GetConfig().Peers),
 			"build":     build.UserVersion(),
 		})
+	})
+
+	// The provider's other machines, read from each peer's own read-only
+	// status and model list, so the overview can show what they serve.
+	router.GET("/inference/peers", func(c *gin.Context) {
+		c.JSON(200, gin.H{"peers": fetchPeerNodes(c.Request.Context(), conf.GetConfig().Peers)})
 	})
 
 	// Model management endpoints
@@ -906,20 +911,7 @@ func fetchPeerUsage(ctx context.Context, peers []conf.Peer, duration string) (ma
 	for _, p := range peers {
 		go func(p conf.Peer) {
 			r := result{name: p.Name}
-			endpoint := strings.TrimRight(p.URL, "/") + "/api/v1/computing/inference/usage/history?duration=" + url.QueryEscape(duration)
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-			if err == nil {
-				var resp *http.Response
-				if resp, err = client.Do(req); err == nil {
-					if resp.StatusCode != http.StatusOK {
-						err = fmt.Errorf("HTTP %d", resp.StatusCode)
-					} else {
-						err = json.NewDecoder(resp.Body).Decode(&r.series)
-					}
-					resp.Body.Close()
-				}
-			}
-			r.err = err
+			r.err = getPeerJSON(ctx, client, p, "/api/v1/computing/inference/usage/history?duration="+url.QueryEscape(duration), &r.series)
 			ch <- r
 		}(p)
 	}

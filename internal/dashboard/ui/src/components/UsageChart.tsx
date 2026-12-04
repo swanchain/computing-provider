@@ -141,7 +141,7 @@ function inOut(s: Pick<Segment, 'tokensIn' | 'tokensOut' | 'inIsFloor'>) {
 }
 
 interface UsageChartProps {
-  report: UsePollingResult<UsageSeries>;
+  report: UsePollingResult<UsageSeries | null>;
   window_: string;
   scope?: 'node' | 'all';
   setScope?: (scope: 'node' | 'all') => void;
@@ -157,7 +157,7 @@ interface UsageChartProps {
 
 export function UsageChart({ models, colours: shared, nodeName, peers, report, window_, scope = 'node', setScope }: UsageChartProps) {
   const hasPeers = (peers?.length ?? 0) > 0;
-  // The overview supplies no peers, so its usage is always this node's.
+  // Without peers there is only this node to show.
   const effectiveScope = hasPeers ? scope : 'node';
   const [view, setView] = useState<'model' | 'source' | 'machine'>('model');
   const [hovered, setHovered] = useState<number | null>(null);
@@ -194,7 +194,9 @@ export function UsageChart({ models, colours: shared, nodeName, peers, report, w
     }
     return buildModelColours([...ranked.values()]);
   }, [models, windowModels]);
-  const colours = shared ?? own;
+  // The earnings chart's map is empty when nothing earned in the window; using
+  // it then would fold every model into "Other".
+  const colours = shared && shared.ordered.length > 0 ? shared : own;
 
   const machines = useMemo(() => (effectiveScope === 'all' ? (data?.machines ?? []) : []), [data?.machines, effectiveScope]);
   const segmentsFor = useCallback(
