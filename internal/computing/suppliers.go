@@ -35,10 +35,13 @@ var SupplierViews = []string{"models", "requests", "routes", "usage", "capacity"
 
 // Supplier is one entry of GET /inference/suppliers.
 type Supplier struct {
-	// ID is "backend:<origin>" or "node:<name>".
+	// ID is "node:<name>" for a node, "backend:<origin>" for one of this
+	// node's backends and "backend:<origin>@<node>" for a peer's.
 	ID   string `json:"id"`
 	Kind string `json:"kind"`
 	Name string `json:"name"`
+	// Self marks the node answering.
+	Self bool `json:"self,omitempty"`
 	// Engine is what serves the models: sglang, vllm, llamacpp, ollama,
 	// cliproxy, computing-provider, or unknown.
 	Engine string `json:"engine"`
@@ -50,9 +53,46 @@ type Supplier struct {
 	Roles         []string `json:"roles,omitempty"`
 	Models        []string `json:"models"`
 	// Health is "up", "down" or "unknown".
-	Health string            `json:"health"`
-	Error  string            `json:"error,omitempty"`
-	Views  map[string]string `json:"views"`
+	Health string `json:"health"`
+	Error  string `json:"error,omitempty"`
+	// Note says why less is known about this supplier than about others.
+	Note  string            `json:"note,omitempty"`
+	Views map[string]string `json:"views"`
+}
+
+// SupplierList is the body of GET /inference/suppliers.
+type SupplierList struct {
+	Suppliers []Supplier `json:"suppliers"`
+	Views     []string   `json:"views"`
+}
+
+// SelfSupplier is this node as a supplier.
+func (s *InferenceService) SelfSupplier(nodeName string) Supplier {
+	out := Supplier{
+		ID: NodeSupplierID(nodeName), Kind: SupplierNode, Name: nodeName, Self: true,
+		Engine: "computing-provider", Machine: nodeName, Models: []string{}, Health: "down", Views: NodeViews(true),
+	}
+	if s.client != nil && s.client.IsConnected() {
+		out.Health = "up"
+	}
+	if s.registry != nil {
+		for _, m := range s.registry.GetAllModels() {
+			if m.Enabled && !m.LocalOnly {
+				out.Models = append(out.Models, m.ID)
+			}
+		}
+	}
+	sort.Strings(out.Models)
+	return out
+}
+
+// NoViews marks every view as not provided.
+func NoViews() map[string]string {
+	v := map[string]string{}
+	for _, name := range SupplierViews {
+		v[name] = ViewNotProvided
+	}
+	return v
 }
 
 // BackendSupplierID is the supplier ID of a backend origin.
@@ -245,3 +285,6 @@ type SupplierViewQuery struct {
 	Model, Source string
 	Window        string
 }
+
+// BackendOrigin is the origin a backend endpoint is listed under.
+func BackendOrigin(endpoint string) string { return safeRouteEndpoint(endpoint) }

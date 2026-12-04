@@ -26,6 +26,7 @@ import { ModelsPanel } from './components/ModelsPanel';
 import { HubModelsTable } from './components/HubModelsTable';
 import { HubModelsPanel } from './components/HubModelsPanel';
 import { ProxyAccountsPanel, ProxyRoutingPanel } from './components/ProxyAccountsPanel';
+import { SuppliersPanel } from './components/SuppliersPanel';
 import { ModelPlacementBoard } from './components/ModelPlacementBoard';
 import { PeerMachinesPanel } from './components/PeerMachinesPanel';
 import { OverviewAttention } from './components/OverviewAttention';
@@ -49,7 +50,7 @@ const views: Array<{ id: DashboardView; label: string; icon: typeof LayoutDashbo
   { id: 'diagnostics', label: 'Diagnostics', icon: Activity },
   { id: 'transactions', label: 'Requests', icon: ReceiptText },
   { id: 'routing', label: 'Routing', icon: Route },
-  { id: 'proxies', label: 'Proxies', icon: KeyRound },
+  { id: 'proxies', label: 'Suppliers', icon: KeyRound },
   { id: 'logs', label: 'Logs', icon: ScrollText },
   { id: 'settings', label: 'Settings', icon: Settings2 },
 ];
@@ -123,11 +124,14 @@ function App() {
   const usageScope = pickedUsageScope ?? (hasPeers ? 'all' : 'node');
   const routeReport = usePolling(useCallback(() => api.getRoutes(routeWindow, usageScope), [routeWindow, usageScope]), 15_000);
   const allUsageReport = usePolling(useCallback(() => (usageScope === 'all' ? api.getUsageHistory(chartWindow, 'all') : Promise.resolve(null)), [chartWindow, usageScope]), 60_000);
+  const suppliersReport = usePolling(api.getSuppliers, 30_000);
+  // The other machines, from the supplier list; the status list covers the moment before it loads.
+  const peerNames = useMemo(() => suppliersReport.data?.suppliers.filter((s) => s.kind === 'node' && !s.self).map((s) => s.name) ?? status?.peers ?? [], [suppliersReport.data, status?.peers]);
   const peersReport = usePolling(useCallback(() => (hasPeers ? api.getPeers() : Promise.resolve(null)), [hasPeers]), 30_000);
   // Diagnostics, Proxies and Logs show one machine at a time: this node, or a
   // peer read through it. The same reads feed the same panels either way.
   const [pickedMachine, setViewMachine] = useState<string | null>(null);
-  const viewMachine = pickedMachine && status?.peers?.includes(pickedMachine) ? pickedMachine : null;
+  const viewMachine = pickedMachine && peerNames.includes(pickedMachine) ? pickedMachine : null;
   const perMachineView = activeView === 'diagnostics' || activeView === 'proxies' || activeView === 'logs';
   const peerOn = viewMachine && perMachineView ? viewMachine : null;
   const peerApi = useMemo(() => machineApi(peerOn), [peerOn]);
@@ -204,7 +208,7 @@ function App() {
     requestMgmt, requestMgmtLoading, requestMgmtError,
     hubReport, proxyReport, usage: usageReport.data,
   };
-  const machineTabs = <MachineTabs nodeName={status?.node_name} peers={status?.peers ?? []} machine={viewMachine} onChange={setViewMachine} />;
+  const machineTabs = <MachineTabs nodeName={status?.node_name} peers={peerNames} machine={viewMachine} onChange={setViewMachine} />;
 
   const handleViewChange = (view: DashboardView) => {
     if (activeView === 'settings' && view !== 'settings' && settingsDirty) {
@@ -451,12 +455,17 @@ function App() {
         {activeView === 'proxies' && (
           <section aria-labelledby="proxies-heading" className="space-y-6">
             <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-2">
-              <h2 id="proxies-heading" className="text-xl font-semibold text-white">Proxies</h2>
+              <div>
+                <h2 id="proxies-heading" className="text-xl font-semibold text-white">Suppliers</h2>
+                <p className="mt-0.5 text-sm text-slate-400">Everything that serves models: each node, and the model servers and proxies behind it.</p>
+              </div>
               <div className="min-w-0 text-sm text-slate-300 sm:text-right">
                 <p>{hasPeers && `${peerOn ?? (dx.status?.node_name || 'This node')}: `}{dx.status?.registered_models?.length ?? '—'} models registered to hub · {dx.models ? dx.models.models.filter((m) => m.local_only).length : '—'} local-only models</p>
                 <p className="mt-1">Client gateway: <span className="break-all font-mono text-sky-200">{dx.usage?.local_gateway || 'not reported'}</span></p>
               </div>
             </div>
+            <SuppliersPanel report={suppliersReport} onOpenMachine={(m) => { setViewMachine(m); handleViewChange('diagnostics'); }} />
+            <h3 className="pt-2 text-lg font-semibold text-white">Proxy accounts and usage{hasPeers ? ` on ${peerOn ?? (dx.status?.node_name || 'this node')}` : ''}</h3>
             {machineTabs}
             <ProxyAccountsPanel report={dx.proxyReport} machine={peerOn} />
             {dx.models && !peerOn && <ModelPlacementBoard models={dx.models.models} registered={dx.status?.registered_models} onChanged={() => { void dx.refetchModels(); void dx.refetchStatus(); }} />}

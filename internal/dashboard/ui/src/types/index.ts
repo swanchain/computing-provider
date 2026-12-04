@@ -660,3 +660,42 @@ export interface PeerNode {
   hub_registered_models: string[];
   models: PeerModel[];
 }
+
+/** Whether a supplier answers a view: it does, its kind has no such thing, or it could not be read. */
+export type SupplierViewState = 'provided' | 'not_provided' | 'error';
+
+/**
+ * Anything serving models that this node can show, from GET /inference/suppliers:
+ * a node (this one or a peer) or a backend behind one of them.
+ */
+export interface Supplier {
+  /** "node:<name>", "backend:<origin>", or "backend:<origin>@<node>" for a peer's backend. */
+  id: string;
+  kind: 'node' | 'backend';
+  name: string;
+  /** Set on the node answering. */
+  self?: boolean;
+  /** sglang, vllm, llamacpp, ollama, cliproxy, computing-provider or unknown. */
+  engine: string;
+  machine: string;
+  /** The node its requests pass through; empty for a node, which has its own hub connection. */
+  routed_through: string;
+  roles?: string[];
+  models: string[];
+  /** "up", "down" or "unknown". */
+  health: string;
+  error?: string;
+  /** Why less is known about this supplier than about others. */
+  note?: string;
+  views: Record<string, SupplierViewState>;
+}
+
+export interface SupplierList {
+  suppliers: Supplier[];
+  views: string[];
+}
+
+/** What a view answers when the supplier has no such thing. */
+export interface SupplierViewAbsent {
+  state: 'not_provided';
+}
