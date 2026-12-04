@@ -1,5 +1,5 @@
 import type { UsePollingResult } from '../hooks/usePolling';
-import type { HubModelView, ProxyAccountsReport, UsageSeries } from '../types';
+import type { HubModelView, PeerNode, ProxyAccountsReport, UsageSeries } from '../types';
 import { proxyIssues } from '../lib/proxyStatus';
 import { ApiError } from '../api/client';
 
@@ -7,17 +7,23 @@ interface Props {
   hub: UsePollingResult<HubModelView>;
   usage: UsePollingResult<UsageSeries>;
   proxies: UsePollingResult<ProxyAccountsReport>;
+  /** The provider's other machines, when there are any. */
+  peers?: UsePollingResult<{ peers: PeerNode[] } | null>;
   onProxies: () => void;
   onUsage: () => void;
 }
 
-export function OverviewAttention({ hub, usage, proxies, onProxies, onUsage }: Props) {
+export function OverviewAttention({ hub, usage, proxies, peers, onProxies, onUsage }: Props) {
   const storageKey = 'provider-dashboard-dismissed-attention';
   const [dismissed, setDismissed] = useState(() => sessionStorage.getItem(storageKey) ?? '');
   const issues: { text: string; target?: string; proxy?: boolean }[] = [];
   if (hub.error || hub.data?.error) issues.push({ text: 'Platform listings could not be refreshed. Registration agreement is unverified.', target: 'platform-models' });
   if (hub.data?.not_listed.length) issues.push({ text: `${hub.data.not_listed.length} hub-registered models are missing from platform offerings. Review the listing discrepancy.`, target: 'platform-models' });
-  if (usage.error) issues.push({ text: 'Usage could not be refreshed. Displayed totals may be stale.', target: 'earnings-heading' });
+  for (const p of peers?.data?.peers ?? []) {
+    if (p.error) issues.push({ text: `${p.name} could not be read: ${p.error}`, target: 'hub-models-heading' });
+    else if (p.connected === false) issues.push({ text: `${p.name} is not connected to the hub.`, target: 'hub-models-heading' });
+  }
+    if (usage.error) issues.push({ text: 'Usage could not be refreshed. Displayed totals may be stale.', target: 'earnings-heading' });
   for (const machine of usage.data?.machines ?? []) {
     if (machine.error) issues.push({ text: `${machine.name}: usage unavailable. Totals exclude this machine.`, target: 'earnings-heading' });
   }

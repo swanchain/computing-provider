@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Power, SlidersHorizontal } from 'lucide-react';
 import { api } from '../api/client';
-import type { ConcurrencyMetrics, HubModel, HubModelView, ModelStatus, RegistrationDrops } from '../types';
+import type { ConcurrencyMetrics, HubModel, HubModelView, ModelStatus, PeerModel, PeerNode, RegistrationDrops } from '../types';
 import { LimitsEditor } from './ModelsPanel';
 
 /**
@@ -32,6 +32,10 @@ interface Props {
   onRefresh: () => void;
   onModelClick?: (modelId: string) => void;
   onShowLocal: () => void;
+  /** This node's name, for the machine column. */
+  nodeName?: string;
+  /** The provider's other machines; their hub models are listed read-only. */
+  peers?: PeerNode[];
 }
 
 const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 4 });
@@ -80,6 +84,23 @@ function HubCell({ model, hubModel, hubKnown, notListed, drop, pulledReason }: {
   return <span className="text-slate-500">○ not offered</span>;
 }
 
+/**
+ * Limits, shown only where they differ from the defaults: a column of
+ * "0 / 10 default · global" on every row says nothing.
+ */
+function LimitsCell({ active, slots, own, rpm }: { active: number; slots?: number; own: boolean; rpm?: number }) {
+  const parts: string[] = [];
+  if (own && slots != null) parts.push(`${active} / ${slots}`);
+  else if (active > 0) parts.push(`${active} in flight`);
+  if (rpm && rpm > 0) parts.push(`${rpm} rpm`);
+  if (!parts.length) return <span className="text-slate-600" title={`Global defaults${slots != null ? ` (${slots} concurrent)` : ''}`}>default</span>;
+  return <span title={own ? 'Own limit from models.json, declared to the hub' : 'Global concurrency default'}>{parts.join(' · ')}</span>;
+}
+
+function peerHealthy(m: PeerModel) {
+  return m.enabled && m.health === 'healthy';
+}
+
 function RecentCell({ hubModel }: { hubModel?: HubModel }) {
   if (!hubModel) return <span className="text-slate-500">—</span>;
   const total = hubModel.recent_success_count + hubModel.recent_failure_count;
@@ -95,7 +116,7 @@ function RecentCell({ hubModel }: { hubModel?: HubModel }) {
   );
 }
 
-export function HubModelsTable({ models, hub, hubError, capacity, concurrency, drops, autoDisabled, earned, earnedWindow, loading, error, authenticated, onUnlock, onRefresh, onModelClick, onShowLocal }: Props) {
+export function HubModelsTable({ models, hub, hubError, capacity, concurrency, drops, autoDisabled, earned, earnedWindow, loading, error, authenticated, onUnlock, onRefresh, onModelClick, onShowLocal, nodeName, peers }: Props) {
   const [editing, setEditing] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [actionError, setActionError] = useState('');
@@ -137,7 +158,18 @@ export function HubModelsTable({ models, hub, hubError, capacity, concurrency, d
     }
   };
 
-  const unhealthyCount = rows.filter((m) => m.enabled && !healthy(m)).length;
+  // Other machines' hub models, read-only: they are managed on their machine.
+  const peerRows = (peers ?? []).flatMap((p) => p.models.filter((m) => !m.local_only && (m.enabled || p.hub_registered_models.includes(m.id))).map((m) => ({ machine: p.name, model: m, onHub: p.hub_registered_models.includes(m.id) })));
+  const multi = (peers?.length ?? 0) > 0;
+  const cols = multi ? 7 : 6;
+  const here = nodeName ?? 'this node';
+  const unhealthyCount = rows.filter((m) => m.enabled && !healthy(m)).length + peerRows.filter((r) => r.model.enabled && !peerHealthy(r.model)).length;
+  const peerHubCell = (r: { model: PeerModel; onHub: boolean }) => {
+    if (!r.model.enabled) return <span className="text-slate-500">○ disabled</span>;
+    if (hubByID.get(r.model.id)?.offered) return <span className="text-emerald-300">● offered</span>;
+    return r.onHub ? <span className="text-slate-300">● registered</span> : <span className="text-slate-500">○ not on the hub</span>;
+  };
+  const amountCell = (amount?: number) => amount == null ? <span className="text-slate-500">—</span> : amount === 0 ? <span className="text-slate-500">$0</span> : usd.format(amount);
 
   return (
     <section aria-labelledby="hub-models-heading" className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900/60">
@@ -145,7 +177,7 @@ export function HubModelsTable({ models, hub, hubError, capacity, concurrency, d
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
           <h2 id="hub-models-heading" className="text-base font-semibold text-white">Serving on the hub</h2>
           <span className="text-sm text-slate-400">
-            {rows.length} model{rows.length === 1 ? '' : 's'}
+            {rows.length + peerRows.length} model{rows.length + peerRows.length === 1 ? '' : 's'}{multi ? ` on ${1 + (peers?.length ?? 0)} machines` : ''}
             {unhealthyCount > 0 && <span className="text-rose-300"> · {unhealthyCount} unhealthy</span>}
             {hubError && <span className="text-amber-300"> · platform listings unavailable</span>}
           </span>
@@ -161,7 +193,7 @@ export function HubModelsTable({ models, hub, hubError, capacity, concurrency, d
 
       {actionError && <p role="alert" className="mx-4 mt-3 rounded-lg border border-red-800/60 bg-red-950/30 px-3 py-2 text-sm text-red-300">{actionError}</p>}
 
-      {rows.length === 0 ? (
+      {rows.length + peerRows.length === 0 ? (
         <p className="px-4 py-6 text-sm text-slate-400">{loading ? 'Loading models…' : error ? 'API unreachable' : 'No models are offered to the hub. Add one to models.json or start one with `models serve`.'}</p>
       ) : (
         <>
@@ -197,14 +229,31 @@ export function HubModelsTable({ models, hub, hubError, capacity, concurrency, d
                   </div>
                   <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
                     <div><dt className="text-slate-500">Hub</dt><dd><HubCell model={model} hubModel={hubModel} hubKnown={hubKnown} notListed={notListed.has(model.id)} drop={drops?.[model.id]} pulledReason={pulled} /></dd></div>
-                    <div><dt className="text-slate-500">In flight · rate</dt><dd className="font-mono">{slots == null ? active : <>{active} / {slots}{!own && <span className="text-slate-500"> default</span>}</>} · {model.rpm && model.rpm > 0 ? `${model.rpm} rpm` : <span className="text-slate-500">global</span>}</dd></div>
+                    <div><dt className="text-slate-500">{multi ? 'Machine · limits' : 'Limits'}</dt><dd className="font-mono">{multi && <span className="text-slate-300">{here} · </span>}<LimitsCell active={active} slots={slots} own={own} rpm={model.rpm} /></dd></div>
                     <div><dt className="text-slate-500">Recent requests</dt><dd className="font-mono"><RecentCell hubModel={hubModel} /></dd></div>
-                    <div><dt className="text-slate-500">Earned · {earnedWindow}</dt><dd className="font-mono">{amount == null ? <span className="text-slate-500">—</span> : amount === 0 ? <span className="text-slate-500">$0</span> : usd.format(amount)}</dd></div>
+                    <div><dt className="text-slate-500">Earned · {earnedWindow}</dt><dd className="font-mono">{amountCell(amount)}</dd></div>
                   </dl>
                   {editing === model.id && <LimitsEditor model={model} onSaved={() => { setEditing(null); onRefresh(); }} onCancel={() => setEditing(null)} />}
                 </li>
               );
             })}
+            {peerRows.map((r) => (
+              <li key={`${r.machine}/${r.model.id}`} className={`px-4 py-3 ${r.model.enabled && !peerHealthy(r.model) ? 'bg-rose-950/20' : ''}`}>
+                <div className="flex items-start gap-2.5">
+                  <span aria-hidden="true" className={`mt-1.5 h-2.5 w-2.5 flex-shrink-0 rounded-full ${!r.model.enabled ? 'bg-slate-500' : peerHealthy(r.model) ? 'bg-emerald-400' : 'bg-rose-400'}`} />
+                  <span className="min-w-0">
+                    <span className="block break-all font-mono text-[13px] text-slate-100">{r.model.id}</span>
+                    <span className="block text-xs text-slate-500">{r.model.state} · managed on {r.machine}</span>
+                  </span>
+                </div>
+                <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
+                  <div><dt className="text-slate-500">Hub</dt><dd>{peerHubCell(r)}</dd></div>
+                  <div><dt className="text-slate-500">Machine</dt><dd className="font-mono text-slate-300">{r.machine}</dd></div>
+                  <div><dt className="text-slate-500">Recent requests</dt><dd className="font-mono"><RecentCell hubModel={hubByID.get(r.model.id)} /></dd></div>
+                  <div><dt className="text-slate-500">Earned · {earnedWindow}</dt><dd className="font-mono">{amountCell(earned?.[r.model.id])}</dd></div>
+                </dl>
+              </li>
+            ))}
             {quiet.length > 0 && (
               <li className="px-4 py-2 text-xs text-slate-400">
                 <button type="button" onClick={() => setShowQuiet((v) => !v)} className="min-h-9 hover:text-slate-200 focus-visible:outline focus-visible:outline-sky-400" aria-expanded={showQuiet}>
@@ -215,13 +264,13 @@ export function HubModelsTable({ models, hub, hubError, capacity, concurrency, d
           </ul>
 
           <div className="hidden overflow-x-auto md:block">
-          <table className="w-full min-w-[920px] border-collapse text-sm">
+          <table className="w-full min-w-[860px] border-collapse text-sm">
             <thead>
               <tr className="text-left text-[11px] uppercase tracking-wider text-slate-500">
                 <th scope="col" className="px-4 py-2.5 font-medium">Model</th>
+                {multi && <th scope="col" className="px-3 py-2.5 font-medium">Machine</th>}
                 <th scope="col" className="px-3 py-2.5 font-medium">Hub</th>
-                <th scope="col" className="px-3 py-2.5 font-medium">In flight</th>
-                <th scope="col" className="px-3 py-2.5 font-medium">Rate</th>
+                <th scope="col" className="px-3 py-2.5 font-medium">Limits</th>
                 <th scope="col" className="px-3 py-2.5 text-right font-medium">Recent requests</th>
                 <th scope="col" className="px-3 py-2.5 text-right font-medium">Earned · {earnedWindow}</th>
                 <th scope="col" className="px-4 py-2.5 text-right font-medium"><span className="sr-only">Actions</span></th>
@@ -251,19 +300,15 @@ export function HubModelsTable({ models, hub, hubError, capacity, concurrency, d
                         </span>
                       </button>
                     </td>
+                    {multi && <td className="px-3 py-2.5 whitespace-nowrap text-xs text-slate-300">{here}</td>}
                     <td className="px-3 py-2.5 whitespace-nowrap">
                       <HubCell model={model} hubModel={hubModel} hubKnown={hubKnown} notListed={notListed.has(model.id)} drop={drops?.[model.id]} pulledReason={pulled} />
                     </td>
-                    <td className="px-3 py-2.5 whitespace-nowrap font-mono text-[13px]" title={own ? 'Own limit from models.json, declared to the hub' : 'Global default; set an own limit to declare it to the hub'}>
-                      {slots == null ? active : <>{active} / {slots}{!own && <span className="ml-1 text-slate-500">default</span>}</>}
-                    </td>
                     <td className="px-3 py-2.5 whitespace-nowrap font-mono text-[13px]">
-                      {model.rpm && model.rpm > 0 ? `${model.rpm} rpm` : <span className="text-slate-500">global</span>}
+                      <LimitsCell active={active} slots={slots} own={own} rpm={model.rpm} />
                     </td>
                     <td className="px-3 py-2.5 text-right whitespace-nowrap font-mono text-[13px]"><RecentCell hubModel={hubModel} /></td>
-                    <td className="px-3 py-2.5 text-right whitespace-nowrap font-mono text-[13px]">
-                      {amount == null ? <span className="text-slate-500">—</span> : amount === 0 ? <span className="text-slate-500">$0</span> : usd.format(amount)}
-                    </td>
+                    <td className="px-3 py-2.5 text-right whitespace-nowrap font-mono text-[13px]">{amountCell(amount)}</td>
                     <td className="px-4 py-1.5 text-right whitespace-nowrap">
                       <button
                         type="button"
@@ -289,16 +334,35 @@ export function HubModelsTable({ models, hub, hubError, capacity, concurrency, d
                   </tr>,
                   editing === model.id && (
                     <tr key={`${model.id}-limits`} className="bg-slate-900">
-                      <td colSpan={7} className="px-4 pb-3">
+                      <td colSpan={cols} className="px-4 pb-3">
                         <LimitsEditor model={model} onSaved={() => { setEditing(null); onRefresh(); }} onCancel={() => setEditing(null)} />
                       </td>
                     </tr>
                   ),
                 ];
               })}
+              {peerRows.map((r) => (
+                <tr key={`${r.machine}/${r.model.id}`} className={`border-t border-slate-800 ${r.model.enabled && !peerHealthy(r.model) ? 'bg-rose-950/20' : ''}`}>
+                  <td className="px-4 py-2.5">
+                    <span className="flex items-center gap-2.5">
+                      <span aria-hidden="true" className={`h-2.5 w-2.5 flex-shrink-0 rounded-full ${!r.model.enabled ? 'bg-slate-500' : peerHealthy(r.model) ? 'bg-emerald-400' : 'bg-rose-400'}`} />
+                      <span className="min-w-0">
+                        <span className="block break-all font-mono text-[13px] text-slate-100">{r.model.id}</span>
+                        <span className="block text-xs text-slate-500">{r.model.state}{r.model.health && r.model.health !== 'healthy' ? ` · ${r.model.health}` : ''}</span>
+                      </span>
+                    </span>
+                  </td>
+                  <td className="px-3 py-2.5 whitespace-nowrap text-xs text-slate-300">{r.machine}</td>
+                  <td className="px-3 py-2.5 whitespace-nowrap">{peerHubCell(r)}</td>
+                  <td className="px-3 py-2.5 whitespace-nowrap text-xs text-slate-600">—</td>
+                  <td className="px-3 py-2.5 text-right whitespace-nowrap font-mono text-[13px]"><RecentCell hubModel={hubByID.get(r.model.id)} /></td>
+                  <td className="px-3 py-2.5 text-right whitespace-nowrap font-mono text-[13px]">{amountCell(earned?.[r.model.id])}</td>
+                  <td className="px-4 py-2.5 text-right text-xs text-slate-500" title={`Enable, disable and limits are set on ${r.machine} itself`}>on {r.machine}</td>
+                </tr>
+              ))}
               {quiet.length > 0 && (
                 <tr className="border-t border-slate-800">
-                  <td colSpan={7} className="px-4 py-2 text-xs text-slate-400">
+                  <td colSpan={cols} className="px-4 py-2 text-xs text-slate-400">
                     <button type="button" onClick={() => setShowQuiet((v) => !v)} className="min-h-9 hover:text-slate-200 focus-visible:outline focus-visible:outline-sky-400" aria-expanded={showQuiet}>
                       {showQuiet ? 'Hide' : 'Show'} {quiet.length} healthy model{quiet.length === 1 ? '' : 's'} with no recent traffic
                     </button>

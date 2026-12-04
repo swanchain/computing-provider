@@ -20,7 +20,8 @@ import { UsageChart } from './components/UsageChart';
 import type { ModelColourMap } from './lib/modelPalette';
 import { ModelDistribution } from './components/ModelDistribution';
 import { MetricsPanel } from './components/MetricsPanel';
-import { GPUPanel, GPUStrip } from './components/GPUPanel';
+import { OverviewKpis } from './components/OverviewKpis';
+import { GPUPanel } from './components/GPUPanel';
 import { ModelsPanel } from './components/ModelsPanel';
 import { HubModelsTable } from './components/HubModelsTable';
 import { HubModelsPanel } from './components/HubModelsPanel';
@@ -123,7 +124,7 @@ function App() {
   const peersReport = usePolling(useCallback(() => (hasPeers ? api.getPeers() : Promise.resolve(null)), [hasPeers]), 30_000);
   // Per-model earnings in the chart's window, for the table's earned column:
   // the same series the earnings chart draws, summed per model.
-  const earningsWindow = usePolling(useCallback(() => api.getEarningsHistory(chartWindow, 'node'), [chartWindow]), 60_000);
+  const earningsWindow = usePolling(useCallback(() => api.getEarningsHistory(chartWindow, usageScope), [chartWindow, usageScope]), 60_000);
   const earnedByModel = useMemo(() => {
     if (!earningsWindow.data) return undefined;
     const out: Record<string, number> = {};
@@ -280,20 +281,23 @@ function App() {
       <main className="mx-auto max-w-7xl px-4 py-5 sm:px-6 sm:py-6">
         {activeView === 'overview' && (
           <div className="space-y-5">
-              <OverviewAttention hub={hubReport} usage={usageReport} proxies={proxyReport} onProxies={() => handleViewChange('proxies')} onUsage={() => document.getElementById('earnings-heading')?.scrollIntoView({ behavior: 'smooth' })} />
+              <OverviewAttention hub={hubReport} usage={usageReport} proxies={proxyReport} peers={hasPeers ? peersReport : undefined} onProxies={() => handleViewChange('proxies')} onUsage={() => document.getElementById('earnings-heading')?.scrollIntoView({ behavior: 'smooth' })} />
 
-            <section aria-labelledby="earnings-heading">
-              <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
-                <div>
-                  <h2 id="earnings-heading" className="text-xl font-semibold text-white">Usage and earnings</h2>
-                  <p className="mt-0.5 text-sm text-slate-400">{usageScope === 'all' ? 'All machines: earnings are Swan Inference’s figure for the provider account' : 'This node: earnings are its own estimate, not provider payouts'}</p>
-                </div>
-                <div className="flex flex-wrap gap-1" role="group" aria-label="Usage and earnings time range">
+            <section aria-labelledby="earnings-heading" className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 id="earnings-heading" className="sr-only">Usage and earnings</h2>
+                {hasPeers ? (
+                  <div className="flex flex-wrap gap-1" role="group" aria-label="Machines covered">
+                    {(['all', 'node'] as const).map((sc) => <button key={sc} type="button" aria-pressed={usageScope === sc} onClick={() => setUsageScope(sc)} className={`min-h-10 rounded-lg border px-3 text-sm focus-visible:outline focus-visible:outline-sky-400 ${usageScope === sc ? 'border-blue-500 bg-blue-600 text-white' : 'border-slate-700 text-slate-300 hover:bg-slate-800'}`}>{sc === 'all' ? `All machines (${1 + (status?.peers?.length ?? 0)})` : `This node${status?.node_name ? ` · ${status.node_name}` : ''}`}</button>)}
+                  </div>
+                ) : <span />}
+                <div className="flex flex-wrap gap-1" role="group" aria-label="Time range">
                   {[['24h', '24h'], ['7d', '7d'], ['30d', '30d']].map(([value, label]) => <button key={value} type="button" aria-pressed={chartWindow === value} onClick={() => setChartWindow(value)} className={`min-h-10 rounded-lg border px-3 text-sm focus-visible:outline focus-visible:outline-sky-400 ${chartWindow === value ? 'border-blue-500 bg-blue-600 text-white' : 'border-slate-700 text-slate-300 hover:bg-slate-800'}`}>{label}</button>)}
                 </div>
               </div>
+              <OverviewKpis window_={chartWindow} scope={usageScope} status={status} peers={peersReport.data?.peers} earnings={earningsWindow.data} usage={(usageScope === 'all' ? allUsageReport : usageReport).data} hub={hubReport.data} />
               <div className="grid items-start gap-4 lg:grid-cols-2">
-                <UsageChart report={usageScope === 'all' ? allUsageReport : usageReport} window_={chartWindow} models={earnings?.models} colours={modelColours} nodeName={status?.node_name} peers={status?.peers} scope={usageScope} setScope={setUsageScope} />
+                <UsageChart report={usageScope === 'all' ? allUsageReport : usageReport} window_={chartWindow} models={earnings?.models} colours={modelColours} nodeName={status?.node_name} peers={status?.peers} scope={usageScope} />
                 <EarningsChart window_={chartWindow} models={earnings?.models} onColours={setModelColours} scope={usageScope} />
               </div>
             </section>
@@ -315,19 +319,9 @@ function App() {
               onRefresh={refetchModels}
               onModelClick={setSelectedModelId}
               onShowLocal={() => handleViewChange('diagnostics')}
+              nodeName={status?.node_name}
+              peers={usageScope === 'all' ? peersReport.data?.peers : undefined}
             />
-
-            {hasPeers && <PeerMachinesPanel peers={peersReport.data?.peers} error={peersReport.error} loading={peersReport.loading} />}
-
-              <MetricsPanel
-                metrics={metrics}
-                loading={metricsLoading}
-                error={metricsError}
-                earnings={earnings}
-                earningsError={earningsError}
-                earningsLoading={earningsLoading}
-              />
-            <GPUStrip gpus={metrics?.gpu_metrics ?? []} loading={metricsLoading} error={metricsError} />
           </div>
         )}
 
@@ -337,6 +331,15 @@ function App() {
               <h2 className="text-xl font-semibold text-white">Diagnostics</h2>
               <p className="mt-0.5 text-sm text-slate-400">Every model including local-only ones, GPU, the platform's view of this node, request controls and history.</p>
             </div>
+            <MetricsPanel
+              metrics={metrics}
+              loading={metricsLoading}
+              error={metricsError}
+              earnings={earnings}
+              earningsError={earningsError}
+              earningsLoading={earningsLoading}
+            />
+            {hasPeers && <PeerMachinesPanel peers={peersReport.data?.peers} error={peersReport.error} loading={peersReport.loading} />}
               <details className="mt-3 rounded-lg border border-slate-800 bg-slate-900/40" onToggle={(event) => setShowMix(event.currentTarget.open)}>
                 <summary className="min-h-10 cursor-pointer px-3 py-2 text-sm text-slate-300 focus-visible:outline focus-visible:outline-sky-400">Session mix by model <span className="ml-1 text-slate-500">· since restart</span></summary>
                 {showMix && <div className="border-t border-slate-800 p-3"><ModelDistribution earnings={earnings} loading={earningsLoading && !earnings} error={earningsError} /></div>}
