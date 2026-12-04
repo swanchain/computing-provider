@@ -355,6 +355,36 @@ func runDaemon(cctx *cli.Context) error {
 		}
 	})
 
+	// Any read-only view of a peer, so every per-machine page of the
+	// dashboard can show another machine. The path is matched against a fixed
+	// list of reads; the peer's log needs the viewer role here as this node's
+	// own log does.
+	viewer := tokens.RequireRole(dashboard.RoleViewer)
+	router.GET("/inference/peers/:name/read/*path", func(c *gin.Context) {
+		prefix := "/read/"
+		escaped := c.Request.URL.EscapedPath()
+		i := strings.Index(escaped, prefix)
+		if i < 0 {
+			c.JSON(404, gin.H{"error": "not a peer read"})
+			return
+		}
+		path := escaped[i+len(prefix):]
+		if peerReadNeedsViewer[path] {
+			if viewer(c); c.IsAborted() {
+				return
+			}
+		}
+		body, ok, err := fetchPeerRead(c.Request.Context(), conf.GetConfig().Peers, c.Param("name"), path, c.Request.URL.RawQuery)
+		switch {
+		case !ok:
+			c.JSON(404, gin.H{"error": "no such peer or not a permitted read"})
+		case err != nil:
+			c.JSON(502, gin.H{"error": c.Param("name") + ": " + err.Error()})
+		default:
+			c.Data(200, "application/json; charset=utf-8", body)
+		}
+	})
+
 	// Model management endpoints
 	router.GET("/inference/models", func(c *gin.Context) {
 		models := inferenceService.GetAllModels()

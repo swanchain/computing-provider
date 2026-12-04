@@ -5,7 +5,8 @@ interface RequestManagementPanelProps {
   data: RequestManagement | null;
   loading: boolean;
   error?: Error | null;
-  onOpenSettings: () => void;
+  /** Absent for another machine, whose settings are not edited from here. */
+  onOpenSettings?: () => void;
 }
 
 export function RequestManagementPanel({ data, loading, error, onOpenSettings }: RequestManagementPanelProps) {
@@ -36,7 +37,7 @@ export function RequestManagementPanel({ data, loading, error, onOpenSettings }:
           <h3 className="text-lg font-semibold text-slate-200">Request controls</h3>
           <p className="mt-0.5 text-xs text-slate-400">Current admission and retry state</p>
         </div>
-        <button type="button" onClick={onOpenSettings} className="inline-flex min-h-10 min-w-10 items-center justify-center rounded-lg text-slate-400 transition hover:bg-slate-800 hover:text-white focus:outline-none focus:ring-2 focus:ring-blue-500" aria-label="Open request limit settings">
+        <button type="button" onClick={onOpenSettings} className={`${onOpenSettings ? 'inline-flex' : 'hidden'} min-h-10 min-w-10 items-center justify-center rounded-lg text-slate-400 transition hover:bg-slate-800 hover:text-white focus:outline-none focus:ring-2 focus:ring-blue-500`} aria-label="Open request limit settings">
           <Settings aria-hidden="true" size={18} />
         </button>
       </div>

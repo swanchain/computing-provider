@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { createContext, useContext, useState } from 'react';
 import { Cell, Pie, PieChart, ResponsiveContainer } from 'recharts';
 import type { UsePollingResult } from '../hooks/usePolling';
 import { MAX_COLOURED_MODELS, OTHER_COLOUR, OTHER_LABEL, SERIES_COLOURS } from '../lib/modelPalette';
@@ -124,6 +124,10 @@ function AccountSwitch({ on, busy, label, onToggle }: { on: boolean; busy: boole
   </button>;
 }
 
+// True while another machine's proxies are shown: its sign-ins are listed
+// without the switches, which act on this node's proxies only.
+const ReadOnly = createContext(false);
+
 function Account({ a, modelIds, endpoint, othersEnabled, onChanged }: { a: ProxyAccount; modelIds: string[]; endpoint: string; othersEnabled: number; onChanged: () => void }) {
   const apiKey = a.kind === 'api_key';
   const expired = isPast(a.expires);
@@ -133,7 +137,9 @@ function Account({ a, modelIds, endpoint, othersEnabled, onChanged }: { a: Proxy
   const stale = quotaStale(a.quota_observed_at);
   const [keyStatus, keyFailing] = apiKeyStatus(a);
   const status = a.disabled ? 'Switched off' : apiKey ? keyStatus : expired ? 'Check sign-in' : unavailable ? 'Temporarily unavailable' : a.status === 'active' ? 'Signed in' : a.status || 'Status unknown';
-  const actions = useAccountActions(a, endpoint, othersEnabled, onChanged);
+  const live = useAccountActions(a, endpoint, othersEnabled, onChanged);
+  const readOnly = useContext(ReadOnly);
+  const actions = readOnly ? { ...live, file: undefined } : live;
   // Long expired: not just a token the proxy has not refreshed yet. A switched
   // off sign-in is not refreshed at all, so its token lapsing within hours is
   // normal; a day past it is a sign-in that has gone stale.
@@ -374,7 +380,7 @@ export function ProxyRoutingPanel({ models }: { models: ModelStatus[] }) {
   </details>;
 }
 
-export function ProxyAccountsPanel({ report }: { report: UsePollingResult<ProxyAccountsReport> }) {
+export function ProxyAccountsPanel({ report, machine }: { report: UsePollingResult<ProxyAccountsReport>; machine?: string | null }) {
   const { data, loading, error, refreshing, refetch, lastUpdated } = report;
   const instances = [...(data?.instances ?? [])].sort((a, b) => Number(b.roles.includes('hub')) - Number(a.roles.includes('hub')));
   return <div className="space-y-4">
@@ -383,10 +389,10 @@ export function ProxyAccountsPanel({ report }: { report: UsePollingResult<ProxyA
       <button type="button" onClick={() => void refetch()} disabled={refreshing} className="min-h-11 rounded-lg border border-slate-700 px-4 text-sm text-slate-200 hover:bg-slate-800 focus-visible:outline focus-visible:outline-sky-400 disabled:opacity-50">{refreshing ? 'Refreshing accounts…' : 'Refresh accounts'}</button>
     </div>
     {error && <p role="alert" className="rounded-lg border border-amber-800/60 p-4 text-sm text-amber-200">{data ? 'Account refresh failed. Showing previously fetched status.' : 'Could not load proxy accounts: ' + error.message}</p>}
-    {loading && !data ? <p role="status" className="text-slate-400">Loading accounts…</p> : data?.note ? <p className="text-sm text-slate-400">{data.note}</p> : data && !instances.length ? <p className="text-slate-400">No subscription proxies configured.</p> : <>
+    {loading && !data ? <p role="status" className="text-slate-400">Loading accounts…</p> : data?.note ? <p className="text-sm text-slate-400">{machine ? `${machine} reports: ` : ''}{data.note}</p> : data && !instances.length ? <p className="text-slate-400">No subscription proxies configured{machine ? ` on ${machine}: its models are served without one` : ''}.</p> : <ReadOnly.Provider value={!!machine}>
       <ProxyUsageCharts instances={instances} />
       <h3 className="pt-2 text-base font-semibold text-white">Accounts</h3>
       <div className={`grid items-start gap-5 ${instances.length > 1 ? 'lg:grid-cols-2' : ''}`}>{instances.map((inst) => <Instance key={inst.endpoint} inst={inst} onChanged={() => void refetch()} />)}</div>
-    </>}
+    </ReadOnly.Provider>}
   </div>;
 }

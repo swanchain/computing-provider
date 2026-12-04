@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, Bug, Info, RefreshCw, ScrollText, Search, XCircle } from 'lucide-react';
 import { usePolling } from '../hooks/usePolling';
-import { api } from '../api/client';
+import { machineApi } from '../api/client';
 import type { LogEntry, LogLevel } from '../types';
 
 // Each level carries a glyph as well as a colour, so it reads the same to a
@@ -83,7 +83,7 @@ function LogRow({ entry }: { entry: LogEntry }) {
   );
 }
 
-export function LogsPanel() {
+export function LogsPanel({ machine }: { machine?: string | null }) {
   const [levels, setLevels] = useState<LogLevel[]>(['error', 'warning']);
   const [range, setRange] = useState('1h');
   const [customFrom, setCustomFrom] = useState(() => toLocalInput(new Date(Date.now() - 60 * 60_000)));
@@ -117,8 +117,8 @@ export function LogsPanel() {
       // A preset range ends now, recomputed on every refresh.
       since = new Date(Date.now() - (RANGES.find((r) => r.id === range)?.ms ?? 60 * 60_000));
     }
-    return api.getLogs({ levels, since, until, q: query || undefined, limit });
-  }, [levels, custom, customFrom, customTo, range, query, limit]);
+    return machineApi(machine).getLogs({ levels, since, until, q: query || undefined, limit });
+  }, [levels, custom, customFrom, customTo, range, query, limit, machine]);
 
   // A preset follows the log as it grows; a fixed custom range does not change,
   // so polling it would only re-send the same answer.
@@ -137,7 +137,7 @@ export function LogsPanel() {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold text-white">Logs</h1>
-          <p className="mt-1 text-sm text-slate-300">This node's own log, newest first.</p>
+          <p className="mt-1 text-sm text-slate-300">{machine ? `${machine}'s own log` : "This node's own log"}, newest first.</p>
         </div>
         <button
           type="button"

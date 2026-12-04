@@ -11,7 +11,7 @@ import {
 } from 'recharts';
 import { Calendar, RefreshCw } from 'lucide-react';
 import { usePolling } from '../hooks/usePolling';
-import { api } from '../api/client';
+import { machineApi } from '../api/client';
 
 type TimeRange = '1h' | '6h' | '24h' | '7d';
 
@@ -28,7 +28,7 @@ const TIME_RANGES: Record<TimeRange, TimeRangeConfig> = {
   '7d': { duration: '168h', resolution: '1h', label: '7 Days' },
 };
 
-export function HistoricalChart() {
+export function HistoricalChart({ machine }: { machine?: string | null }) {
   const [timeRange, setTimeRange] = useState<TimeRange>('1h');
 
   const config = TIME_RANGES[timeRange];
@@ -40,8 +40,8 @@ export function HistoricalChart() {
     refetch,
   } = usePolling(
     useCallback(
-      () => api.getMetricsHistory(config.duration, config.resolution),
-      [config.duration, config.resolution]
+      () => machineApi(machine).getMetricsHistory(config.duration, config.resolution),
+      [config.duration, config.resolution, machine]
     ),
     60000 // Refresh every minute
   );

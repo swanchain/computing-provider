@@ -49,6 +49,8 @@ interface ModelsPanelProps {
   onModelClick?: (modelId: string) => void;
   authenticated: boolean;
   onUnlock: () => void;
+  /** Another machine's models: shown without the controls that change a node. */
+  readOnly?: boolean;
   summary?: ModelsResponse['summary'];
   compact?: boolean;
   /** How often each model left the hub registration since the daemon started. */
@@ -151,7 +153,7 @@ function localOnlyHealth(health?: string): string {
   return 'not health-checked · no local requests yet';
 }
 
-export function ModelsPanel({ models, healthLog, prices, loading, error, onRefresh, onModelClick, authenticated, onUnlock, summary, compact = false, drops, capacity, concurrency }: ModelsPanelProps) {
+export function ModelsPanel({ models, healthLog, prices, loading, error, onRefresh, onModelClick, authenticated, onUnlock, summary, compact = false, drops, capacity, concurrency, readOnly = false }: ModelsPanelProps) {
   const [editingLimits, setEditingLimits] = useState<string | null>(null);
   const [actionLoading, setActionLoading] = useState<string | null>(null);
   const [actionError, setActionError] = useState('');
@@ -229,7 +231,10 @@ export function ModelsPanel({ models, healthLog, prices, loading, error, onRefre
   // clients, so it needs attention even while its hub endpoint is healthy.
   const localDown = (model: ModelStatus) => model.local_health === 'unreachable';
   const attentionModels = models.filter((model) => !model.enabled || !isHealthy(model) || localDown(model));
-  const shownModels = compact && !showAll ? attentionModels : models;
+  // A short list is shown whole: folding two models to show one hides more
+  // than it saves.
+  const fold = compact && models.length > 5;
+  const shownModels = fold && !showAll ? attentionModels : models;
   const readyCount = summary?.ready ?? models.filter((model) => model.enabled && isHealthy(model)).length;
   const unhealthyCount = summary?.unhealthy ?? models.filter((model) => model.enabled && !isHealthy(model)).length;
   const disabledCount = summary?.disabled ?? models.filter((model) => !model.enabled).length;
@@ -250,7 +255,7 @@ export function ModelsPanel({ models, healthLog, prices, loading, error, onRefre
           type="button"
           onClick={handleReload}
           disabled={actionLoading === 'reload'}
-          className="flex min-h-10 items-center gap-1.5 rounded-lg border border-slate-600 bg-slate-800 px-3 text-sm transition-colors hover:bg-slate-700 disabled:opacity-50"
+          className={`${readOnly ? 'hidden' : 'flex'} min-h-10 items-center gap-1.5 rounded-lg border border-slate-600 bg-slate-800 px-3 text-sm transition-colors hover:bg-slate-700 disabled:opacity-50`}
         >
           {authenticated ? <RotateCcw aria-hidden="true" size={14} className={actionLoading === 'reload' ? 'animate-spin' : ''} /> : <LockKeyhole aria-hidden="true" size={14} />}
           Reload Config
@@ -261,7 +266,7 @@ export function ModelsPanel({ models, healthLog, prices, loading, error, onRefre
 
       {!models || models.length === 0 ? (
         <p className="text-slate-400">{error ? 'API unreachable' : 'No models configured'}</p>
-      ) : compact && !showAll && attentionModels.length === 0 ? (
+      ) : fold && !showAll && attentionModels.length === 0 ? (
         <div className="rounded-lg border border-emerald-900/60 bg-emerald-950/20 px-4 py-5 text-center">
           <CheckCircle aria-hidden="true" size={24} className="mx-auto text-emerald-300" />
           <p className="mt-2 text-sm font-medium text-emerald-100">All configured endpoints report ready</p>
@@ -337,7 +342,7 @@ export function ModelsPanel({ models, healthLog, prices, loading, error, onRefre
                 </div>
               </button>
 
-              <div className="flex flex-shrink-0 items-center gap-1 sm:gap-2">
+              <div className={readOnly ? 'hidden' : 'flex flex-shrink-0 items-center gap-1 sm:gap-2'}>
                 {!model.local_only && (
                   <button
                     type="button"
@@ -392,7 +397,7 @@ export function ModelsPanel({ models, healthLog, prices, loading, error, onRefre
         </div>
       )}
 
-      {compact && models.length > 0 && (
+      {fold && (
         <button
           type="button"
           onClick={() => setShowAll((value) => !value)}
