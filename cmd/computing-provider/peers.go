@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -108,4 +109,32 @@ func fetchPeerNodes(ctx context.Context, peers []conf.Peer) []peerNode {
 		<-done
 	}
 	return out
+}
+
+// peerRequestParams are the request-history filters forwarded to a peer;
+// nothing else from the caller's query reaches it.
+var peerRequestParams = []string{"limit", "offset", "model", "source"}
+
+// fetchPeerRequests reads one page of a named peer's request history. Only a
+// peer named in config.toml can be read, so the caller chooses a machine, never
+// a URL. ok is false when no peer has that name.
+func fetchPeerRequests(ctx context.Context, peers []conf.Peer, name string, query url.Values) (page json.RawMessage, ok bool, err error) {
+	for _, p := range peers {
+		if p.Name != name {
+			continue
+		}
+		q := url.Values{}
+		for _, k := range peerRequestParams {
+			if v := query.Get(k); v != "" {
+				q.Set(k, v)
+			}
+		}
+		path := "/api/v1/computing/inference/requests"
+		if enc := q.Encode(); enc != "" {
+			path += "?" + enc
+		}
+		err = getPeerJSON(ctx, &http.Client{Timeout: 10 * time.Second}, p, path, &page)
+		return page, true, err
+	}
+	return nil, false, nil
 }

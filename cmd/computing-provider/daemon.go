@@ -341,6 +341,19 @@ func runDaemon(cctx *cli.Context) error {
 	router.GET("/inference/peers", func(c *gin.Context) {
 		c.JSON(200, gin.H{"peers": fetchPeerNodes(c.Request.Context(), conf.GetConfig().Peers)})
 	})
+	// One page of a peer's request history, for the Transactions view's
+	// machine selector. Read-only, like this node's own /requests.
+	router.GET("/inference/peers/:name/requests", func(c *gin.Context) {
+		page, ok, err := fetchPeerRequests(c.Request.Context(), conf.GetConfig().Peers, c.Param("name"), c.Request.URL.Query())
+		switch {
+		case !ok:
+			c.JSON(404, gin.H{"error": "no peer named " + c.Param("name")})
+		case err != nil:
+			c.JSON(502, gin.H{"error": c.Param("name") + ": " + err.Error()})
+		default:
+			c.Data(200, "application/json; charset=utf-8", page)
+		}
+	})
 
 	// Model management endpoints
 	router.GET("/inference/models", func(c *gin.Context) {

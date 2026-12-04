@@ -401,7 +401,7 @@ function App() {
           </div>
         )}
 
-        {activeView === 'transactions' && <RequestHistoryPanel models={models?.models ?? []} />}
+        {activeView === 'transactions' && <RequestHistoryPanel models={models?.models ?? []} nodeName={status?.node_name} peers={peersReport.data?.peers} />}
 
         {activeView === 'routing' && <RoutingPanel report={routeReport} window={routeWindow} onWindowChange={setRouteWindow} />}
 

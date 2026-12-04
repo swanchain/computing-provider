@@ -111,14 +111,16 @@ export const api = {
   setModelConcurrency: (id: string, max: number) => postJson<{ success: boolean }>(`/concurrency/model/${modelPath(id)}`, { max }),
 
   // Request History
-  getRequestHistory: (opts: { limit?: number; offset?: number; model?: string; source?: string } = {}) => {
+  getRequestHistory: (opts: { limit?: number; offset?: number; model?: string; source?: string; machine?: string } = {}) => {
     const params = new URLSearchParams();
     if (opts.limit) params.set('limit', opts.limit.toString());
     if (opts.offset) params.set('offset', opts.offset.toString());
     if (opts.model) params.set('model', opts.model);
     if (opts.source) params.set('source', opts.source);
     const query = params.toString();
-    return fetchJson<RequestHistoryResponse>(`/requests${query ? `?${query}` : ''}`);
+    // Another machine's history is read through this node, by peer name.
+    const path = opts.machine ? `/peers/${encodeURIComponent(opts.machine)}/requests` : '/requests';
+    return fetchJson<RequestHistoryResponse>(`${path}${query ? `?${query}` : ''}`);
   },
 
   // Earnings

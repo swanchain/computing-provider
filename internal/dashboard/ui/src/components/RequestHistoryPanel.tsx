@@ -13,10 +13,14 @@ import {
 } from 'lucide-react';
 import { usePolling } from '../hooks/usePolling';
 import { api } from '../api/client';
-import type { ModelStatus, RequestLog, RequestSource } from '../types';
+import type { ModelStatus, RequestLog, RequestSource, PeerNode } from '../types';
 
 interface RequestHistoryPanelProps {
   models: ModelStatus[];
+  /** This node's name, for the machine selector. */
+  nodeName?: string;
+  /** The provider's other machines; their history can be read through this node. */
+  peers?: PeerNode[];
 }
 
 function formatStarted(timeStr: string, includeDate = false) {
@@ -141,7 +145,8 @@ function RequestReceipt({ request }: { request: RequestLog }) {
   );
 }
 
-export function RequestHistoryPanel({ models }: RequestHistoryPanelProps) {
+export function RequestHistoryPanel({ models, nodeName, peers }: RequestHistoryPanelProps) {
+  const [selectedMachine, setSelectedMachine] = useState('');
   const [selectedModel, setSelectedModel] = useState('');
   const [selectedSource, setSelectedSource] = useState<RequestSource | ''>('');
   const [pageSize, setPageSize] = useState(PAGE_SIZES[0]);
@@ -168,14 +173,16 @@ export function RequestHistoryPanel({ models }: RequestHistoryPanelProps) {
         offset: page * pageSize,
         model: selectedModel || undefined,
         source: selectedSource || undefined,
+        machine: selectedMachine || undefined,
       }),
-      [pageSize, page, selectedModel, selectedSource],
+      [pageSize, page, selectedModel, selectedSource, selectedMachine],
     ),
     // Auto-refresh only on the newest page. Further back, an arriving request
     // would shift every row down by one and the reader would lose their place.
     page === 0 ? 10000 : 0,
   );
 
+  const machineModels = selectedMachine ? (peers?.find((p) => p.name === selectedMachine)?.models ?? []).map((m) => m.id) : models.map((m) => m.id);
   const requests = historyData?.requests ?? [];
   const total = historyData?.total ?? 0;
   const inputTotal = requests.reduce((sum, request) => sum + request.tokens_in, 0);
@@ -193,9 +200,21 @@ export function RequestHistoryPanel({ models }: RequestHistoryPanelProps) {
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="text-2xl font-semibold text-white">Requests</h1>
-          <p className="mt-1 text-sm text-slate-300">The latest inference requests, with input and output usage shown separately.</p>
+          <p className="mt-1 text-sm text-slate-300">The latest inference requests{selectedMachine ? ` on ${selectedMachine}` : ''}, with input and output usage shown separately.</p>
         </div>
         <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+          {(peers?.length ?? 0) > 0 && <>
+            <label htmlFor="transaction-machine-filter" className="sr-only">Machine</label>
+            <select
+              id="transaction-machine-filter"
+              value={selectedMachine}
+              onChange={(event) => applyFilter(() => { setSelectedMachine(event.target.value); setSelectedModel(''); })}
+              className="min-h-10 min-w-0 rounded-lg border border-slate-700 bg-slate-900 px-3 text-sm text-slate-200 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
+            >
+              <option value="">This node{nodeName ? ` (${nodeName})` : ''}</option>
+              {peers?.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}
+            </select>
+          </>}
           <label htmlFor="transaction-model-filter" className="sr-only">Filter requests by model</label>
           <select
             id="transaction-model-filter"
@@ -204,7 +223,7 @@ export function RequestHistoryPanel({ models }: RequestHistoryPanelProps) {
             className="min-h-10 min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 text-sm text-slate-200 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 sm:min-w-56"
           >
             <option value="">All models</option>
-            {models.map((model) => <option key={model.id} value={model.id}>{model.id}</option>)}
+            {machineModels.map((id) => <option key={id} value={id}>{id}</option>)}
           </select>
           <label htmlFor="transaction-source-filter" className="sr-only">Filter requests by source</label>
           <select
