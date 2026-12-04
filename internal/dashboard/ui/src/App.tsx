@@ -28,7 +28,6 @@ import { HubModelsPanel } from './components/HubModelsPanel';
 import { ProxyAccountsPanel, ProxyRoutingPanel } from './components/ProxyAccountsPanel';
 import { SuppliersPanel } from './components/SuppliersPanel';
 import { ModelPlacementBoard } from './components/ModelPlacementBoard';
-import { PeerMachinesPanel } from './components/PeerMachinesPanel';
 import { OverviewAttention } from './components/OverviewAttention';
 import { RequestManagementPanel } from './components/RequestManagementPanel';
 import { ConnectionStatus } from './components/ConnectionStatus';
@@ -380,7 +379,6 @@ function App() {
               earningsError={dx.earningsError}
               earningsLoading={dx.earningsLoading}
             />
-            {hasPeers && !peerOn && <PeerMachinesPanel peers={peersReport.data?.peers} error={peersReport.error} loading={peersReport.loading} />}
               <details className="mt-3 rounded-lg border border-slate-800 bg-slate-900/40" onToggle={(event) => setShowMix(event.currentTarget.open)}>
                 <summary className="min-h-10 cursor-pointer px-3 py-2 text-sm text-slate-300 focus-visible:outline focus-visible:outline-sky-400">Session mix by model <span className="ml-1 text-slate-500">· since restart</span></summary>
                 {showMix && <div className="border-t border-slate-800 p-3"><ModelDistribution earnings={dx.earnings} loading={dx.earningsLoading && !dx.earnings} error={dx.earningsError} /></div>}

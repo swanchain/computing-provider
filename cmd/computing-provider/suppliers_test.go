@@ -58,7 +58,7 @@ func TestSupplierViewReadsANodeThroughItsOwnAPI(t *testing.T) {
 		}
 	}
 	for _, v := range computing.SupplierViews {
-		if nodeViewPaths[v] == "" {
+		if nodeViewPath(v, "m") == "" {
 			t.Errorf("a node has no read for view %s", v)
 		}
 	}
@@ -88,6 +88,8 @@ func oldPeer(t *testing.T) *httptest.Server {
 				"backends":[{"endpoint":"http://localhost:30014","models":["q"],"health":"up"},{"endpoint":"http://localhost:8317","models":["g"],"health":"down","error":"refused"}]}`))
 		case "models":
 			_, _ = w.Write([]byte(`{"models":[{"id":"q","endpoint":"http://localhost:30014/v1"},{"id":"g","endpoint":"http://localhost:8317"}]}`))
+		case "status":
+			_, _ = w.Write([]byte(`{"connected":true}`))
 		case "proxy-accounts":
 			_, _ = w.Write([]byte(`{"instances":[{"endpoint":"http://localhost:8317/","roles":["hub"],"models":["g"],"accounts":[]}]}`))
 		default:
@@ -96,42 +98,52 @@ func oldPeer(t *testing.T) *httptest.Server {
 	}))
 }
 
-func TestPeerBackendsAreListedFromAnOlderPeer(t *testing.T) {
+func TestAnOlderPeerIsListedWithoutBackends(t *testing.T) {
 	peer := oldPeer(t)
 	defer peer.Close()
-	p := conf.Peer{Name: "gb10", URL: peer.URL}
-	got := peerBackendSuppliers(context.Background(), p)
-	if len(got) != 2 {
-		t.Fatalf("%+v", got)
+	peers := []conf.Peer{{Name: "gb10", URL: peer.URL}}
+	if got, ok := peerBackendSuppliers(context.Background(), peers[0]); ok || len(got) != 0 {
+		t.Fatalf("%v %+v", ok, got)
 	}
-	llama, proxy := got[0], got[1] // sorted by ID
-	if llama.ID != "backend:http://localhost:30014@gb10" || llama.Machine != "gb10" || llama.RoutedThrough != "gb10" ||
-		llama.Engine != "unknown" || llama.Views["routes"] != computing.ViewProvided || llama.Views["models"] != computing.ViewProvided || llama.Views["accounts"] != computing.ViewNotProvided || llama.Note == "" {
-		t.Fatalf("llama %+v", llama)
-	}
-	if proxy.Engine != "cliproxy" || proxy.Views["accounts"] != computing.ViewProvided || proxy.Health != "down" {
-		t.Fatalf("proxy %+v", proxy)
-	}
-
-	ctx, peers := context.Background(), []conf.Peer{p}
-	status, body, _ := supplierView(ctx, nil, "me", peers, llama.ID, "routes", computing.SupplierViewQuery{Window: "5m"}, "window=5m")
-	m, _ := body.(computing.RouteMap)
-	if status != 200 || len(m.Links) != 1 || m.Links[0].Model != "q" || len(m.Backends) != 1 {
-		t.Fatalf("routes: %d %+v", status, body)
-	}
-	status, body, _ = supplierView(ctx, nil, "me", peers, llama.ID, "models", computing.SupplierViewQuery{}, "")
-	if ms, _ := body.(map[string]any)["models"].([]json.RawMessage); status != 200 || len(ms) != 1 || !strings.Contains(string(ms[0]), `"q"`) {
-		t.Fatalf("models: %d %+v", status, body)
-	}
-	status, body, _ = supplierView(ctx, nil, "me", peers, proxy.ID, "accounts", computing.SupplierViewQuery{}, "")
-	if r, _ := body.(computing.ProxyAccountsReport); status != 200 || len(r.Instances) != 1 {
-		t.Fatalf("accounts: %d %+v", status, body)
-	}
-	for _, v := range []string{"accounts", "requests", "logs"} {
-		status, body, _ = supplierView(ctx, nil, "me", peers, llama.ID, v, computing.SupplierViewQuery{}, "")
-		if s, _ := body.(map[string]string); status != 200 || s["state"] != computing.ViewNotProvided {
-			t.Errorf("%s of a backend without it: %d %+v", v, status, body)
+	var node *computing.Supplier
+	list := listSuppliers(context.Background(), nil, "me", peers)
+	for i, s := range list.Suppliers {
+		if s.Kind == computing.SupplierBackend && s.Machine == "gb10" {
+			t.Errorf("backend listed for a peer that lists none: %+v", s)
 		}
+		if s.ID == "node:gb10" {
+			node = &list.Suppliers[i]
+		}
+	}
+	if node == nil || node.Note == "" {
+		t.Fatalf("node %+v", node)
+	}
+	// Nothing is inferred for a backend the peer did not list.
+	if status, _, _ := supplierView(context.Background(), nil, "me", peers, "backend:http://localhost:30014@gb10", "routes", computing.SupplierViewQuery{Window: "5m"}, "window=5m"); status != 502 {
+		t.Errorf("routes of an unlisted backend: %d", status)
+	}
+}
+
+func TestNodeOnlyViews(t *testing.T) {
+	var asked string
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = r.URL.EscapedPath()
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer peer.Close()
+	peers := []conf.Peer{{Name: "gb10", URL: peer.URL}}
+	ctx := context.Background()
+	for view, want := range map[string]string{"status": "status", "earnings": "earnings", "platform": "hub/models", "history": "metrics/history", "model": "models/org%2Fm/metrics"} {
+		q := computing.SupplierViewQuery{Model: "org/m"}
+		if status, _, _ := supplierView(ctx, nil, "me", peers, "node:gb10", view, q, ""); status != 200 || asked != peerAPI+want {
+			t.Errorf("%s: %d, asked %q", view, status, asked)
+		}
+		if _, _, local := supplierView(ctx, nil, "me", peers, "node:me", view, q, ""); local != want {
+			t.Errorf("%s of this node: %q", view, local)
+		}
+	}
+	if status, _, _ := supplierView(ctx, nil, "me", peers, "node:gb10", "model", computing.SupplierViewQuery{}, ""); status != 404 {
+		t.Errorf("model view without a model: %d", status)
 	}
 }
 
@@ -152,8 +164,8 @@ func TestPeerBackendsComeFromAPeerThatListsThem(t *testing.T) {
 	}))
 	defer peer.Close()
 	peers := []conf.Peer{{Name: "gb10", URL: peer.URL}}
-	got := peerBackendSuppliers(context.Background(), peers[0])
-	if len(got) != 1 || got[0].ID != "backend:http://localhost:30014@gb10" || got[0].Engine != "llamacpp" || got[0].Machine != "gb10" {
+	got, ok := peerBackendSuppliers(context.Background(), peers[0])
+	if !ok || len(got) != 1 || got[0].ID != "backend:http://localhost:30014@gb10" || got[0].Engine != "llamacpp" || got[0].Machine != "gb10" {
 		t.Fatalf("%+v", got)
 	}
 	status, _, _ := supplierView(context.Background(), nil, "me", peers, got[0].ID, "requests", computing.SupplierViewQuery{}, "limit=5")

@@ -25,6 +25,11 @@ const VIEW_LABELS: Record<string, string> = {
   hardware: 'GPU',
   accounts: 'Accounts',
   logs: 'Logs',
+  status: 'Hub connection',
+  earnings: 'Earnings',
+  platform: 'Platform listing',
+  history: 'Metrics history',
+  model: 'Per-model metrics',
 };
 
 function engineName(engine: string) {
