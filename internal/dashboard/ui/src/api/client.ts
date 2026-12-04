@@ -15,7 +15,7 @@ import type {
   LogSettings,
   RequestLimitSettings,
   DashboardModel,
-  SettingsSaveResult, ProxyAccountsReport, RouteMap, LogLevel, LogsResponse, PeerNode, MergedRequestHistory } from '../types';
+  SettingsSaveResult, ProxyAccountsReport, RouteMap, LogLevel, LogsResponse, PeerNode, MergedRequestHistory, SupplierList, SupplierViewAbsent } from '../types';
 
 const API_BASE = '/api/v1/computing/inference';
 const TOKEN_KEY = 'computing-provider-control-token';
@@ -143,6 +143,12 @@ export const api = {
     postJson<{ status: string }>('/proxy-accounts/status', { endpoint, file, disabled }),
   removeProxyAccount: (endpoint: string, file: string) =>
     postJson<{ status: string; backup: string }>('/proxy-accounts/remove', { endpoint, file }),
+
+  // Everything serving models: this node, its backends, the other nodes and theirs
+  getSuppliers: () => fetchJson<SupplierList>('/suppliers'),
+  /** One view of one supplier; `{state: 'not_provided'}` when it has no such thing. */
+  getSupplierView: <T>(id: string, view: string, query = '') =>
+    fetchJson<T | SupplierViewAbsent>(`/suppliers/${encodeURIComponent(id)}/${view}${query ? `?${query}` : ''}`),
 
   // Traffic as source -> model -> backend links over a window
   getRoutes: (window: string, scope: 'node' | 'all' = 'node') => fetchJson<RouteMap>(`/routes?window=${window}${scope === 'all' ? '&scope=all' : ''}`),

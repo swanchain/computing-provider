@@ -149,7 +149,10 @@ func fetchPeerRequests(ctx context.Context, peers []conf.Peer, name string, quer
 // the caller: the path must match one of these exactly.
 var peerReads = regexp.MustCompile(`^(status|metrics|metrics/history|models|models/[^/?#]+(/(health|metrics))?|health|` +
 	`request-management|ratelimit|concurrency|retries|earnings|earnings/history|usage/history|hub/models|` +
-	`proxy-accounts|routes|requests|logs)$`)
+	`proxy-accounts|routes|requests|logs|` +
+	// A peer's supplier list and the views of its suppliers, except a log:
+	// that needs the viewer role, which is checked for the plain logs read.
+	`suppliers|suppliers/[^/?#]+/(models|requests|routes|usage|capacity|hardware|accounts))$`)
 
 // peerReadNeedsViewer are the peer reads that need the viewer role on this
 // node, as the same read of this node does.
