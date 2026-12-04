@@ -160,3 +160,64 @@ func TestMergedRejectsAndReportsFailures(t *testing.T) {
 		t.Fatalf("an unreachable machine should be named and leave the rest: errors %v total %d", p.Errors, p.Total)
 	}
 }
+
+func TestMergedPeerNamedLikeThisNodeDoesNotShadowIt(t *testing.T) {
+	local, peers, _, done := fixture(t)
+	defer done()
+	peers[0].Name = "Nova Provider"
+	p, err := mergeRequests(context.Background(), local, "Nova Provider", peers, mergedQuery{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Total != 5 || p.Machines[0] != "Nova Provider (this node)" {
+		t.Fatalf("total %d machines %v: local history lost or peer read twice", p.Total, p.Machines)
+	}
+}
+
+func TestMergedTiesPageWithoutRepeatsOrGaps(t *testing.T) {
+	// Two rows at the same instant on this node, in the order its store pages
+	// them, plus an empty peer stream so the merged path is taken.
+	local := fakeLocal([]computing.RequestMetric{
+		{RequestID: "b", Model: "m", Source: computing.SourceHub, StartTime: t0},
+		{RequestID: "a", Model: "m", Source: computing.SourceHub, StartTime: t0},
+	})
+	seen := &[]string{}
+	peer := fakePeer(t, nil, seen)
+	defer peer.Close()
+	peers := []conf.Peer{{Name: "p", URL: peer.URL}}
+	var got []string
+	for off := 0; off < 2; off++ {
+		p, err := mergeRequests(context.Background(), local, "n", peers, mergedQuery{Limit: 1, Offset: off})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, ids(p))
+	}
+	if strings.Join(got, ",") != "n:b,n:a" {
+		t.Fatalf("pages %v, want each row once in the store's order", got)
+	}
+}
+
+func TestMergedRepeatedAndBlankFiltersCountOnce(t *testing.T) {
+	local, peers, _, done := fixture(t)
+	defer done()
+	p, err := mergeRequests(context.Background(), local, "Nova Provider", peers, mergedQuery{
+		Machines: []string{"Nova Provider", "Nova Provider"},
+		Models:   []string{"", "zai-org/GLM-4.7-Flash", "zai-org/GLM-4.7-Flash"},
+		Limit:    10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Total != 2 || ids(p) != "Nova Provider:l1,Nova Provider:l2" {
+		t.Fatalf("total %d rows %s", p.Total, ids(p))
+	}
+}
+
+func TestMergedHugeOffsetIsRefused(t *testing.T) {
+	local, peers, _, done := fixture(t)
+	defer done()
+	if _, err := mergeRequests(context.Background(), local, "Nova Provider", peers, mergedQuery{Limit: 25, Offset: int(^uint(0) >> 1)}); err == nil {
+		t.Fatal("an offset that overflows offset+limit passed the depth check")
+	}
+}

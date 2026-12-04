@@ -205,7 +205,7 @@ export function EarningsChart({ models, onColours, localModels, window_, scope =
   // The provider-wide figure is the platform's when it could be read; if it
   // fell back to this node's estimate the label has to say so.
   const scopeLabel = scope === 'all'
-    ? data?.source === 'local' ? '· all machines requested · this node’s estimate only' : '· all machines · Swan Inference figure'
+    ? data?.source === 'local' ? '· all machines · Swan Inference figure unavailable, local estimate shown' : '· all machines · Swan Inference figure'
     : '· this node only · estimated';
   const allAuthoritative = points.length > 0 && authoritativePoints === points.length;
   const fromPlatform = data?.source === 'platform';

@@ -69,21 +69,31 @@ func mergeRequests(ctx context.Context, local localHistory, nodeName string, pee
 	if q.Offset < 0 {
 		q.Offset = 0
 	}
+	// A repeated value would read and count the same stream twice, and a
+	// blank one beside real values would add an unfiltered stream on top.
+	q.Machines, q.Models, q.Sources = distinct(q.Machines), distinct(q.Models), distinct(q.Sources)
 	for _, s := range q.Sources {
 		if !validSources[s] {
 			return mergedPage{}, fmt.Errorf("unknown source %q", s)
 		}
 	}
-	known := map[string]*conf.Peer{}
-	for i := range peers {
-		known[peers[i].Name] = &peers[i]
+	known := map[string]bool{}
+	for _, p := range peers {
+		known[p.Name] = true
 	}
+	// This node is told apart from its peers by name, so a peer configured
+	// with the same name must not shadow it.
+	self := nodeName
+	for known[self] {
+		self += " (this node)"
+	}
+	everyMachine := append([]string{self}, peerNames(peers)...)
 	machines := q.Machines
 	if len(machines) == 0 {
-		machines = append([]string{nodeName}, peerNames(peers)...)
+		machines = everyMachine
 	}
 	for _, m := range machines {
-		if _, ok := known[m]; !ok && m != nodeName {
+		if !known[m] && m != self {
 			return mergedPage{}, fmt.Errorf("unknown machine %q", m)
 		}
 	}
@@ -97,80 +107,90 @@ func mergeRequests(ctx context.Context, local localHistory, nodeName string, pee
 	// from the newest row down to the requested depth and merged.
 	limit, offset, maxDepth := q.Limit, q.Offset, 0
 	if streams > 1 {
-		if q.Offset+q.Limit > maxMergedDepth {
+		if q.Offset > maxMergedDepth-q.Limit { // not Offset+Limit: that can overflow
 			return mergedPage{}, fmt.Errorf("only the newest %d requests can be paged through across machines, models or sources; narrow the filters to go further back", maxMergedDepth)
 		}
 		limit, offset, maxDepth = q.Offset+q.Limit, 0, maxMergedDepth
 	}
 
+	type stream struct{ machine, model, source string }
 	type result struct {
-		machine string
-		rows    []map[string]any
-		total   int
-		err     error
+		rows  []map[string]any
+		total int
+		err   error
 	}
-	var wg sync.WaitGroup
-	results := make(chan result, streams)
+	var plan []stream
 	for _, machine := range machines {
 		for _, model := range models {
 			for _, source := range sources {
-				wg.Add(1)
-				go func(machine, model, source string) {
-					defer wg.Done()
-					r := result{machine: machine}
-					if machine == nodeName && known[machine] == nil {
-						page := local(computing.RequestHistoryQuery{Limit: limit, Offset: offset, Model: model, Source: source})
-						r.total = page.Total
-						raw, err := json.Marshal(page.Requests)
-						if err == nil {
-							err = json.Unmarshal(raw, &r.rows)
-						}
-						r.err = err
-					} else {
-						v := url.Values{"limit": {strconv.Itoa(limit)}, "offset": {strconv.Itoa(offset)}, "model": {model}, "source": {source}}
-						var raw json.RawMessage
-						raw, _, r.err = fetchPeerRequests(ctx, peers, machine, v)
-						if r.err == nil {
-							var page struct {
-								Requests []map[string]any `json:"requests"`
-								Total    int              `json:"total"`
-							}
-							if r.err = json.Unmarshal(raw, &page); r.err == nil {
-								r.rows, r.total = page.Requests, page.Total
-							}
-						}
-					}
-					results <- r
-				}(machine, model, source)
+				plan = append(plan, stream{machine, model, source})
 			}
 		}
 	}
+	// Results are kept in plan order, not arrival order, so a merge of the
+	// same history comes out the same way every time.
+	results := make([]result, len(plan))
+	var wg sync.WaitGroup
+	for i, st := range plan {
+		wg.Add(1)
+		go func(i int, st stream) {
+			defer wg.Done()
+			r := &results[i]
+			if st.machine == self {
+				page := local(computing.RequestHistoryQuery{Limit: limit, Offset: offset, Model: st.model, Source: st.source})
+				r.total = page.Total
+				raw, err := json.Marshal(page.Requests)
+				if err == nil {
+					err = json.Unmarshal(raw, &r.rows)
+				}
+				r.err = err
+				return
+			}
+			v := url.Values{"limit": {strconv.Itoa(limit)}, "offset": {strconv.Itoa(offset)}, "model": {st.model}, "source": {st.source}}
+			var raw json.RawMessage
+			if raw, _, r.err = fetchPeerRequests(ctx, peers, st.machine, v); r.err != nil {
+				return
+			}
+			var page struct {
+				Requests []map[string]any `json:"requests"`
+				Total    int              `json:"total"`
+			}
+			if r.err = json.Unmarshal(raw, &page); r.err == nil {
+				r.rows, r.total = page.Requests, page.Total
+			}
+		}(i, st)
+	}
 	wg.Wait()
-	close(results)
 
-	out := mergedPage{Requests: []map[string]any{}, Limit: q.Limit, Offset: q.Offset, MaxDepth: maxDepth,
-		Machines: append([]string{nodeName}, peerNames(peers)...)}
-	var rows []map[string]any
-	for r := range results {
+	out := mergedPage{Requests: []map[string]any{}, Limit: q.Limit, Offset: q.Offset, MaxDepth: maxDepth, Machines: everyMachine}
+	type tagged struct {
+		row    map[string]any
+		start  time.Time
+		stream int
+	}
+	var rows []tagged
+	for i, r := range results {
 		if r.err != nil {
 			if out.Errors == nil {
 				out.Errors = map[string]string{}
 			}
-			out.Errors[r.machine] = r.err.Error()
+			out.Errors[plan[i].machine] = r.err.Error()
 			continue
 		}
 		out.Total += r.total
 		for _, row := range r.rows {
-			row["machine"] = r.machine
-			rows = append(rows, row)
+			row["machine"] = plan[i].machine
+			rows = append(rows, tagged{row, startTime(row), i})
 		}
 	}
+	// Newest first. Within a stream its own order is kept, since that is the
+	// order its source pages in; equal times across streams go by plan order.
+	// Breaking ties any other way can show a row on two pages and skip another.
 	sort.SliceStable(rows, func(i, j int) bool {
-		ti, tj := startTime(rows[i]), startTime(rows[j])
-		if !ti.Equal(tj) {
-			return ti.After(tj)
+		if !rows[i].start.Equal(rows[j].start) {
+			return rows[i].start.After(rows[j].start)
 		}
-		return fmt.Sprint(rows[i]["machine"], rows[i]["request_id"]) < fmt.Sprint(rows[j]["machine"], rows[j]["request_id"])
+		return rows[i].stream < rows[j].stream
 	})
 	if streams > 1 {
 		if q.Offset < len(rows) {
@@ -182,8 +202,23 @@ func mergeRequests(ctx context.Context, local localHistory, nodeName string, pee
 	if len(rows) > q.Limit {
 		rows = rows[:q.Limit]
 	}
-	out.Requests = append(out.Requests, rows...)
+	for _, r := range rows {
+		out.Requests = append(out.Requests, r.row)
+	}
 	return out, nil
+}
+
+// distinct drops blanks and repeats, keeping first-seen order.
+func distinct(v []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, s := range v {
+		if s != "" && !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 func orAll(v []string) []string {
