@@ -29,6 +29,8 @@ type RouteMap struct {
 // history: it carries tokens and no requests, latency or errors, because none
 // of those were observed.
 type RouteLink struct {
+	// Machine is set only in a map merged across machines.
+	Machine      string    `json:"machine,omitempty"`
 	Source       string    `json:"source"`
 	Model        string    `json:"model"`
 	Backend      string    `json:"backend"`
@@ -45,6 +47,9 @@ type RouteLink struct {
 // it serves is healthy, "down" when every one is failing, "unknown" before a
 // check has completed.
 type RouteBackend struct {
+	// Machine is set only in a map merged across machines: the same
+	// endpoint on two machines is two different servers.
+	Machine  string   `json:"machine,omitempty"`
 	Endpoint string   `json:"endpoint"`
 	Roles    []string `json:"roles"`
 	Models   []string `json:"models"`

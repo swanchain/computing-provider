@@ -145,7 +145,7 @@ export const api = {
     postJson<{ status: string; backup: string }>('/proxy-accounts/remove', { endpoint, file }),
 
   // Traffic as source -> model -> backend links over a window
-  getRoutes: (window: string) => fetchJson<RouteMap>(`/routes?window=${window}`),
+  getRoutes: (window: string, scope: 'node' | 'all' = 'node') => fetchJson<RouteMap>(`/routes?window=${window}${scope === 'all' ? '&scope=all' : ''}`),
 
   // The node's own log. Needs the control token.
   getLogs: (opts: { levels: LogLevel[]; since?: Date; until?: Date; q?: string; limit?: number }) => {

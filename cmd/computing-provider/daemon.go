@@ -596,7 +596,14 @@ func runDaemon(cctx *cli.Context) error {
 	// Traffic over a recent window as source -> model -> backend links, with
 	// every configured backend's state, for the dashboard's Routing view.
 	router.GET("/inference/routes", func(c *gin.Context) {
-		c.JSON(200, inferenceService.Routes(c.DefaultQuery("window", "15m")))
+		routes := inferenceService.Routes(c.DefaultQuery("window", "15m"))
+		// scope=all adds every peer's own route map, each link and backend
+		// tagged with its machine.
+		if c.Query("scope") == "all" {
+			c.JSON(200, mergeRoutes(c.Request.Context(), routes, localMachineName(), conf.GetConfig().Peers))
+			return
+		}
+		c.JSON(200, routes)
 	})
 
 	// Request history across this node and its peers, with any number of

@@ -66,6 +66,9 @@ function stroke(requests: number, max: number) {
 }
 
 const isDirect = (l: RouteLink) => l.source === 'direct';
+// A backend is a server on one machine: localhost:30000 on two machines is two
+// different servers, so the machine is part of its key.
+const backendKey = (machine: string | undefined, endpoint: string) => `b:${machine ?? ''}|${endpoint}`;
 const directTokens = (l: RouteLink) => l.tokens_in + l.tokens_out;
 
 interface Edge {
@@ -97,8 +100,9 @@ function RouteDiagram({ map, showProbes }: { map: RouteMap; showProbes: boolean 
   }
   const models = [...modelTotals.keys()].sort((a, b) => (modelTotals.get(b) ?? 0) - (modelTotals.get(a) ?? 0)
     || (modelDirect.get(b) ?? 0) - (modelDirect.get(a) ?? 0) || a.localeCompare(b));
-  const backendWeight = (ep: string) => links.filter((l) => l.backend === ep).reduce((n, l) => n + l.requests, 0);
-  const backends: RouteBackend[] = [...map.backends].sort((a, b) => backendWeight(b.endpoint) - backendWeight(a.endpoint) || a.endpoint.localeCompare(b.endpoint));
+  const multi = (map.machines?.length ?? 0) > 1;
+  const backendWeight = (b: RouteBackend) => links.filter((l) => l.backend === b.endpoint && l.machine === b.machine).reduce((n, l) => n + l.requests, 0);
+  const backends: RouteBackend[] = [...map.backends].sort((a, b) => backendWeight(b) - backendWeight(a) || (a.machine ?? '').localeCompare(b.machine ?? '') || a.endpoint.localeCompare(b.endpoint));
 
   const rows = Math.max(sources.length, models.length, backends.length, 1);
   const H = rows * ROW + 40;
@@ -106,7 +110,7 @@ function RouteDiagram({ map, showProbes }: { map: RouteMap; showProbes: boolean 
   const pos = new Map<string, { x: number; y: number }>();
   sources.forEach((s, i) => pos.set(`s:${s}`, { x: COL.source + COL_W.source, y: y(i, sources.length) }));
   models.forEach((m, i) => pos.set(`m:${m}`, { x: COL.model, y: y(i, models.length) }));
-  backends.forEach((b, i) => pos.set(`b:${b.endpoint}`, { x: COL.backend, y: y(i, backends.length) }));
+  backends.forEach((b, i) => pos.set(backendKey(b.machine, b.endpoint), { x: COL.backend, y: y(i, backends.length) }));
 
   // Direct work is kept on edges of its own: it is measured in tokens, not
   // requests, and must not thicken or hide the recorded routes beside it.
@@ -123,7 +127,7 @@ function RouteDiagram({ map, showProbes }: { map: RouteMap; showProbes: boolean 
   const right = new Map<string, Edge>();
   for (const l of links) {
     merge(left, `s:${l.source}`, `m:${l.model}`, l, SOURCE_COLOUR[l.source] ?? '#94a3b8');
-    if (l.backend) merge(right, `m:${l.model}`, `b:${l.backend}`, l, isDirect(l) ? SOURCE_COLOUR.direct : '#38bdf8');
+    if (l.backend) merge(right, `m:${l.model}`, backendKey(l.machine, l.backend), l, isDirect(l) ? SOURCE_COLOUR.direct : '#38bdf8');
   }
   const edges = [...left.values(), ...right.values()];
   const max = Math.max(1, ...edges.filter((e) => !e.direct).map((e) => e.requests));
@@ -209,16 +213,20 @@ function RouteDiagram({ map, showProbes }: { map: RouteMap; showProbes: boolean 
         })}
 
         {backends.map((b, i) => {
-          const key = `b:${b.endpoint}`;
+          const key = backendKey(b.machine, b.endpoint);
           const cy = y(i, backends.length);
+          const where = multi && b.machine ? `${b.machine} · ` : '';
           const total = totalBy(key);
           const count = b.health === 'down' ? 'down' : total ? compact(total) : tokensBy(key) ? `${compact(tokensBy(key))} tok` : 'idle';
           return (
-            <g key={key} {...nodeProps(key, `${b.endpoint}: ${b.health}, ${total} requests`)}>
-              <title>{`${b.endpoint} — ${b.health}${b.error ? `: ${b.error}` : ''}\n${b.models.join('\n')}`}</title>
+            <g key={key} {...nodeProps(key, `${where}${b.endpoint}: ${b.health}, ${total} requests`)}>
+              <title>{`${where}${b.endpoint} — ${b.health}${b.error ? `: ${b.error}` : ''}\n${b.models.join('\n')}`}</title>
               <rect x={COL.backend} y={cy - NODE_H / 2} width={COL_W.backend} height={NODE_H} rx={8} fill="#0f172a" stroke={b.health === 'down' ? FAIL_COLOUR : '#334155'} strokeWidth={focus === key ? 2 : 1} />
               <circle cx={COL.backend + 14} cy={cy} r={5} fill={HEALTH_COLOUR[b.health] ?? HEALTH_COLOUR.unknown} />
-              <text x={COL.backend + 26} y={cy + 4} className="fill-slate-100 font-mono text-[12px]">{clip(b.endpoint.replace(/^https?:\/\//, ''), Math.min(22, 27 - count.length))}</text>
+              {multi && b.machine ? <>
+                <text x={COL.backend + 26} y={cy - 3} className="fill-slate-400 text-[10px]">{clip(b.machine, 22)}</text>
+                <text x={COL.backend + 26} y={cy + 10} className="fill-slate-100 font-mono text-[11px]">{clip(b.endpoint.replace(/^https?:\/\//, ''), Math.min(24, 30 - count.length))}</text>
+              </> : <text x={COL.backend + 26} y={cy + 4} className="fill-slate-100 font-mono text-[12px]">{clip(b.endpoint.replace(/^https?:\/\//, ''), Math.min(22, 27 - count.length))}</text>}
               <text x={COL.backend + COL_W.backend - 12} y={cy + 4} textAnchor="end" className={`text-[12px] tabular-nums ${b.health === 'down' ? 'fill-red-300' : 'fill-slate-400'}`}>
                 {count}
               </text>
@@ -238,18 +246,30 @@ export function RoutingPanel({
   report,
   window,
   onWindowChange,
+  scope,
+  onScopeChange,
+  nodeName,
 }: {
   report: UsePollingResult<RouteMap>;
   window: string;
   onWindowChange: (w: string) => void;
+  /** Undefined when the node has no peers: there is nothing to choose. */
+  scope?: 'node' | 'all';
+  onScopeChange?: (s: 'node' | 'all') => void;
+  nodeName?: string;
 }) {
   const [showProbes, setShowProbes] = useState(false);
   const { data, error, loading, lastUpdated } = report;
+  // Busiest first, so a busy model on another machine is not listed below
+  // every route of this one; direct work, which has no request count, last.
   const links = useMemo(
-    () => (data?.links ?? []).filter((l) => showProbes || (l.source !== 'health' && l.source !== 'selfcheck')),
+    () => (data?.links ?? [])
+      .filter((l) => showProbes || (l.source !== 'health' && l.source !== 'selfcheck'))
+      .sort((a, b) => Number(isDirect(a)) - Number(isDirect(b)) || b.requests - a.requests || directTokens(b) - directTokens(a)),
     [data, showProbes],
   );
   const down = (data?.backends ?? []).filter((b) => b.health === 'down');
+  const multi = (data?.machines?.length ?? 0) > 1;
   const total = links.reduce((n, l) => n + l.requests, 0);
   const failed = links.reduce((n, l) => n + l.failures, 0);
   const direct = links.filter(isDirect).reduce((n, l) => n + directTokens(l), 0);
@@ -260,11 +280,26 @@ export function RoutingPanel({
         <div>
           <h2 id="routing-heading" className="text-xl font-semibold text-white">Routing</h2>
           <p className="mt-1 text-sm text-slate-400">
-            Where requests entered, which model they asked for, and which backend served them.
+            Where requests entered, which model they asked for, and which backend served them{multi ? ', on every machine' : ''}.
             {lastUpdated && ` Updated ${lastUpdated.toLocaleTimeString()}.`}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
+          {scope && onScopeChange && (
+            <div role="group" aria-label="Machines" className="flex rounded-lg border border-slate-700 p-0.5">
+              {(['all', 'node'] as const).map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => onScopeChange(s)}
+                  aria-pressed={scope === s}
+                  className={`min-h-10 rounded-md px-3 text-sm ${scope === s ? 'bg-slate-700 text-white' : 'text-slate-400 hover:text-slate-200'}`}
+                >
+                  {s === 'all' ? 'All machines' : `This node${nodeName ? ` · ${nodeName}` : ''}`}
+                </button>
+              ))}
+            </div>
+          )}
           <label className="flex min-h-11 items-center gap-2 text-sm text-slate-300">
             <input type="checkbox" checked={showProbes} onChange={(e) => setShowProbes(e.target.checked)} className="h-4 w-4 accent-sky-400" />
             Include probes
@@ -297,12 +332,18 @@ export function RoutingPanel({
             <span>{data.backends.length} backends{down.length > 0 && <span className="text-red-300"> · {down.length} down</span>}</span>
           </div>
 
+          {data.errors && Object.keys(data.errors).length > 0 && (
+            <p role="alert" className="rounded-lg border border-amber-800/60 p-3 text-sm text-amber-200">
+              {Object.entries(data.errors).map(([m, e]) => <span key={m} className="block break-all">{m} could not be read: {e}</span>)}
+            </p>
+          )}
+
           {down.length > 0 && (
             <ul className="space-y-1 rounded-lg border border-red-900/60 bg-red-950/30 p-3 text-sm text-red-200">
               {down.map((b) => (
-                <li key={b.endpoint}>
+                <li key={`${b.machine ?? ''}|${b.endpoint}`}>
                   <span aria-hidden="true">✕ </span>
-                  <span className="break-all font-mono">{b.endpoint}</span> is down — {b.models.join(', ')}
+                  {multi && b.machine && `${b.machine}: `}<span className="break-all font-mono">{b.endpoint}</span> is down — {b.models.join(', ')}
                   {b.error && <span className="block break-all text-xs text-red-300/80">{b.error}</span>}
                 </li>
               ))}
@@ -320,6 +361,7 @@ export function RoutingPanel({
               <caption className="sr-only">Routes in the last {data.window}</caption>
               <thead className="bg-slate-900/80 text-xs uppercase tracking-wider text-slate-400">
                 <tr>
+                  {multi && <th scope="col" className="px-3 py-2">Machine</th>}
                   <th scope="col" className="px-3 py-2">From</th>
                   <th scope="col" className="px-3 py-2">Model</th>
                   <th scope="col" className="px-3 py-2">Backend</th>
@@ -332,7 +374,8 @@ export function RoutingPanel({
               </thead>
               <tbody className="divide-y divide-slate-800">
                 {links.map((l) => (
-                  <tr key={`${l.source}|${l.model}|${l.backend}`} className="align-top">
+                  <tr key={`${l.machine ?? ''}|${l.source}|${l.model}|${l.backend}`} className="align-top">
+                    {multi && <td className="px-3 py-2 text-slate-300">{l.machine}</td>}
                     <td className="px-3 py-2 text-slate-300">{SOURCE_LABEL[l.source] ?? l.source}</td>
                     <td className="break-all px-3 py-2 font-mono text-xs text-slate-200">{l.model}</td>
                     <td className="break-all px-3 py-2 font-mono text-xs text-slate-400">{l.backend || <span className="font-sans text-slate-500">not forwarded</span>}</td>
@@ -353,7 +396,7 @@ export function RoutingPanel({
                   </tr>
                 ))}
                 {links.length === 0 && (
-                  <tr><td colSpan={8} className="px-3 py-6 text-center text-slate-500">No requests in the last {data.window}.</td></tr>
+                  <tr><td colSpan={multi ? 9 : 8} className="px-3 py-6 text-center text-slate-500">No requests in the last {data.window}.</td></tr>
                 )}
               </tbody>
             </table>
