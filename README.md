@@ -8,7 +8,7 @@ endpoint on the [Swan Inference](https://inference.swanchain.io) marketplace.
 
 Latest release: [v0.8.0](https://github.com/swanchain/computing-provider/releases/tag/v0.8.0).
 
-![Computing Provider v0.6.1 dashboard overview with usage, estimated earnings, model readiness, and GPU capacity](docs/images/dashboard.png)
+![Computing Provider v0.7.1 dashboard overview with usage, estimated earnings, hub models, and GPU capacity](docs/images/dashboard.png)
 
 <sub>Illustrative dashboard with example values; your node's data appears when you run the provider.</sub>
 
