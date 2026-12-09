@@ -462,13 +462,14 @@ function App() {
                 <p className="mt-1">Client gateway: <span className="break-all font-mono text-sky-200">{dx.usage?.local_gateway || 'not reported'}</span></p>
               </div>
             </div>
-            <SuppliersPanel report={suppliersReport} onOpenMachine={(m) => { setViewMachine(m); handleViewChange('diagnostics'); }} />
-            <h3 className="pt-2 text-lg font-semibold text-white">Proxy accounts and usage{hasPeers ? ` on ${peerOn ?? (dx.status?.node_name || 'this node')}` : ''}</h3>
+            <h3 className="text-lg font-semibold text-white">Proxy accounts and usage{hasPeers ? ` on ${peerOn ?? (dx.status?.node_name || 'this node')}` : ''}</h3>
             {machineTabs}
             <ProxyAccountsPanel report={dx.proxyReport} machine={peerOn} />
             {dx.models && !peerOn && <ModelPlacementBoard models={dx.models.models} registered={dx.status?.registered_models} onChanged={() => { void dx.refetchModels(); void dx.refetchStatus(); }} />}
             {dx.modelsError && <p role="status" className="text-sm text-amber-200">Model routes could not be refreshed.{dx.models ? ' Showing previous routes.' : ''}</p>}
             {dx.models ? <ProxyRoutingPanel models={dx.models.models} /> : <p className="text-sm text-slate-400">{dx.modelsLoading ? 'Loading model routes…' : 'Model routes unavailable.'}</p>}
+            <h3 className="pt-2 text-lg font-semibold text-white">All suppliers</h3>
+            <SuppliersPanel report={suppliersReport} onOpenMachine={(m) => { setViewMachine(m); handleViewChange('diagnostics'); }} />
           </section>
         )}
 
