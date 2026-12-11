@@ -630,6 +630,10 @@ func plannerContext(policy conf.AutoSwitch) int {
 // connections to the model hub at once.
 const vramEstimateConcurrency = 6
 
+// newVRAMHub is where model metadata is read from; a variable so tests can
+// point it at a stub instead of the real model hub.
+var newVRAMHub = func() *vram.Hub { return &vram.Hub{Token: os.Getenv("HF_TOKEN")} }
+
 // deriveMissingVRAM computes a requirement for every model the marketplace did
 // not publish one for.
 //
@@ -650,7 +654,7 @@ func deriveMissingVRAM(ctx context.Context, demand []market.DemandEntry, context
 		return out
 	}
 
-	hub := &vram.Hub{Token: os.Getenv("HF_TOKEN")}
+	hub := newVRAMHub()
 	plan := vram.Plan{ContextLength: contextLength}
 
 	// What the node has actually run outranks anything computed from
