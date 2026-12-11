@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -19,7 +20,9 @@ import (
 	"github.com/swanchain/computing-provider-v2/conf"
 	"github.com/swanchain/computing-provider-v2/internal/computing"
 	"github.com/swanchain/computing-provider-v2/internal/market"
+	"github.com/swanchain/computing-provider-v2/internal/modelmem"
 	"github.com/swanchain/computing-provider-v2/internal/setup"
+	"github.com/swanchain/computing-provider-v2/internal/vram"
 	"github.com/urfave/cli/v2"
 )
 
@@ -954,6 +957,63 @@ type modelDemandEntry struct {
 	// fitTooLarge or fitUnknown.
 	VRAMFit          string  `json:"vram_fit"`
 	EstDailyEarnings float64 `json:"est_daily_earnings"`
+
+	// The node's own figure for a model the marketplace published no
+	// requirement for: measured here before, or derived from the model's
+	// published metadata at VRAMPrecision. VRAMSource says which, and is
+	// "marketplace" when MinVRAMGB came from the marketplace.
+	EstimatedVRAMGiB float64 `json:"estimated_vram_gib,omitempty"`
+	VRAMSource       string  `json:"vram_source,omitempty"`
+	VRAMPrecision    string  `json:"vram_precision,omitempty"`
+}
+
+// vramFromMarketplace marks a requirement the marketplace published itself.
+const vramFromMarketplace = "marketplace"
+
+// vramGiB is the requirement this entry is judged by, or 0 when none is known.
+func (e modelDemandEntry) vramGiB() float64 {
+	if e.VRAMSource == vramFromMarketplace {
+		return float64(e.MinVRAMGB)
+	}
+	return e.EstimatedVRAMGiB
+}
+
+// vramLabel renders the requirement and where it came from. A derived figure
+// carries its precision, because "fits" for a 70B model means "fits at Q4",
+// which is a claim about weights the operator still has to find.
+func (e modelDemandEntry) vramLabel() string {
+	switch {
+	case e.VRAMSource == vramFromMarketplace:
+		return fmt.Sprintf("%d GB", e.MinVRAMGB)
+	case e.EstimatedVRAMGiB > 0:
+		label := fmt.Sprintf("%.1f GiB", e.EstimatedVRAMGiB)
+		if e.VRAMSource == string(vram.SourceMeasured) {
+			return label + " measured"
+		}
+		switch e.VRAMPrecision {
+		case "":
+		case "published":
+			// The repository's own precision, not a figure the
+			// marketplace published.
+			label += " native"
+		default:
+			label += " " + e.VRAMPrecision
+		}
+		return label
+	}
+	return "unknown"
+}
+
+// demandSizing is what recommend-models and select-model need to size the
+// models the marketplace publishes no requirement for — which today is all of
+// them. Without it every model read "unknown" and --compatible-only hid
+// nothing, while `inference plan` was sizing the same models correctly.
+type demandSizing struct {
+	ctx        context.Context
+	cpRepoPath string
+	policy     conf.AutoSwitch
+	hardware   *computing.HardwareInfo
+	vramPerGPU int
 }
 
 // validateEthAddress checks the shape of an address before it is sent anywhere.
@@ -1268,7 +1328,8 @@ Examples:
 		}
 
 		// Fetch model demand data
-		entries, err := fetchModelDemand(serviceURL, cctx.String("category"), vramPerGPU, totalVRAM, cctx.Bool("compatible-only"))
+		sizing := demandSizing{ctx: cctx.Context, cpRepoPath: cpRepoPath, policy: cfg.Inference.AutoSwitch, hardware: hardware, vramPerGPU: vramPerGPU}
+		entries, sizingNotes, err := fetchModelDemand(sizing, serviceURL, cctx.String("category"), totalVRAM, cctx.Bool("compatible-only"))
 		if err != nil {
 			return err
 		}
@@ -1282,7 +1343,12 @@ Examples:
 			case "providers":
 				return entries[i].OnlineProviders < entries[j].OnlineProviders
 			case "vram":
-				return entries[i].MinVRAMGB < entries[j].MinVRAMGB
+				// Unknown requirements sort last, not first as a zero would.
+				vi, vj := entries[i].vramGiB(), entries[j].vramGiB()
+				if (vi == 0) != (vj == 0) {
+					return vj == 0
+				}
+				return vi < vj
 			default: // "earnings"
 				return entries[i].EstDailyEarnings > entries[j].EstDailyEarnings
 			}
@@ -1359,10 +1425,7 @@ Examples:
 				fit, fitColor = "\u2717", tablewriter.FgRedColor
 			}
 
-			vramStr := "unknown"
-			if e.MinVRAMGB > 0 {
-				vramStr = fmt.Sprintf("%d GB", e.MinVRAMGB)
-			}
+			vramStr := e.vramLabel()
 
 			priceStr := fmt.Sprintf("$%.2f/$%.2f", e.InputPrice, e.OutputPrice)
 			reqStr := fmt.Sprintf("%d", e.Requests24h)
@@ -1404,9 +1467,14 @@ Examples:
 				unknown++
 			}
 		}
+		fmt.Println("FIT: \u2713 fits  \u2717 too large  ? requirement unknown")
+		fmt.Println("VRAM: measured on this node, or derived from the model's own metadata at the precision shown")
+		fmt.Println("      (\"native\" is the repository's own; any other assumes a build at that precision exists)")
+		for _, n := range sizingNotes {
+			fmt.Println("  - " + n)
+		}
 		if unknown > 0 {
-			fmt.Printf("FIT: \u2713 fits  \u2717 too large  ? requirement not published (%d of %d)\n", unknown, len(entries))
-			fmt.Println("     A model with no published requirement is never selected automatically.")
+			fmt.Printf("%d of %d could not be sized; a model with an unknown requirement is never selected automatically.\n", unknown, len(entries))
 		}
 
 		if !cctx.Bool("compatible-only") && vramPerGPU > 0 {
@@ -1419,31 +1487,44 @@ Examples:
 	},
 }
 
-// fetchModelDemand fetches model demand data and returns display entries.
+// fetchModelDemand fetches model demand data and returns display entries,
+// with a requirement worked out for every model the marketplace did not
+// publish one for, and notes saying how those were arrived at.
 //
 // The HTTP call and the response shape live in internal/market because the
 // auto-switch planner reads the same table; two fetchers for one endpoint
 // would eventually disagree about a model, and the disagreement would show up
-// in the unattended path.
-func fetchModelDemand(serviceURL, categoryFilter string, vramPerGPU, totalVRAM int, compatibleOnly bool) ([]modelDemandEntry, error) {
+// in the unattended path. The sizing is the planner's for the same reason.
+func fetchModelDemand(sizing demandSizing, serviceURL, categoryFilter string, totalVRAM int, compatibleOnly bool) ([]modelDemandEntry, []string, error) {
 	models, err := market.FetchDemand(serviceURL, categoryFilter)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+
+	var notes []string
+	var estimates map[string]*vram.FitResult
+	// With no budget there is nothing to fit against: every derived model
+	// would read "too large", which is worse than unknown.
+	if totalVRAM > 0 {
+		memory, memErr := modelmem.Load(sizing.cpRepoPath)
+		if memErr != nil {
+			notes = append(notes, fmt.Sprintf("the node's model memory could not be read (%v), so measured figures are unavailable", memErr))
+			memory = nil
+		}
+		hw := modelmem.Hardware{VRAMPerGPUGB: sizing.vramPerGPU}
+		if sizing.hardware != nil {
+			hw.GPUModel, hw.GPUCount = sizing.hardware.GPUModel, sizing.hardware.GPUCount
+		}
+		ctx := sizing.ctx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		estimates = deriveMissingVRAM(ctx, models, plannerContext(sizing.policy), float64(totalVRAM), sizing.policy.MinPrecision, memory, hw, &notes)
 	}
 
 	var entries []modelDemandEntry
 	for _, m := range models {
-		fit := m.Fit(totalVRAM)
-
-		// --compatible-only hides what is known not to fit. It does not hide
-		// the unknowns: with no model currently publishing a requirement,
-		// that would hide everything and leave the operator with an empty
-		// table and no way to tell why.
-		if compatibleOnly && fit == market.FitTooLarge {
-			continue
-		}
-
-		entries = append(entries, modelDemandEntry{
+		entry := modelDemandEntry{
 			ModelID:          m.ModelID,
 			Name:             m.ModelName,
 			Category:         m.Category,
@@ -1457,13 +1538,36 @@ func fetchModelDemand(serviceURL, categoryFilter string, vramPerGPU, totalVRAM i
 			DemandTrend:      m.DemandTrend,
 			DemandChangePct:  m.DemandChangePct,
 			MinVRAMGB:        m.MinVRAMGB,
-			Compatible:       fit == market.FitFits,
-			VRAMFit:          fit,
+			VRAMFit:          m.Fit(totalVRAM),
 			EstDailyEarnings: m.EstDailyEarnings,
-		})
+		}
+		switch {
+		case m.VRAMKnown && m.MinVRAMGB > 0:
+			// A published requirement outranks anything derived here.
+			entry.VRAMSource = vramFromMarketplace
+		case estimates[m.ModelID] != nil && estimates[m.ModelID].Known():
+			fit := estimates[m.ModelID]
+			entry.EstimatedVRAMGiB = fit.TotalGiB
+			entry.VRAMSource = string(fit.Source)
+			entry.VRAMPrecision = fit.Precision
+			if fit.Fits {
+				entry.VRAMFit = market.FitFits
+			} else {
+				entry.VRAMFit = market.FitTooLarge
+			}
+		}
+		entry.Compatible = entry.VRAMFit == market.FitFits
+
+		// --compatible-only hides what is known not to fit. It does not hide
+		// the unknowns: a model nothing could size would otherwise vanish
+		// with no way to tell why.
+		if compatibleOnly && entry.VRAMFit == market.FitTooLarge {
+			continue
+		}
+		entries = append(entries, entry)
 	}
 
-	return entries, nil
+	return entries, notes, nil
 }
 
 // demandTrendSymbol returns an arrow symbol for the demand trend.
@@ -1590,7 +1694,8 @@ Examples:
 		// unpublished are still offered, but labelled, because this is an
 		// interactive pick: the operator can judge a model this tool cannot.
 		compatibleOnly := vramPerGPU > 0
-		entries, err := fetchModelDemand(serviceURL, cctx.String("category"), vramPerGPU, totalVRAM, compatibleOnly)
+		sizing := demandSizing{ctx: cctx.Context, cpRepoPath: cpRepoPath, policy: cfg.Inference.AutoSwitch, hardware: hardware, vramPerGPU: vramPerGPU}
+		entries, _, err := fetchModelDemand(sizing, serviceURL, cctx.String("category"), totalVRAM, compatibleOnly)
 		if err != nil {
 			return err
 		}
@@ -1611,10 +1716,7 @@ Examples:
 		// Build selection options
 		options := make([]setup.SelectionOption, len(entries))
 		for i, e := range entries {
-			vramStr := "unknown"
-			if e.MinVRAMGB > 0 {
-				vramStr = fmt.Sprintf("%dGB", e.MinVRAMGB)
-			}
+			vramStr := e.vramLabel()
 			earningStr := "-"
 			if e.EstDailyEarnings > 0 {
 				earningStr = fmt.Sprintf("$%.2f/day", e.EstDailyEarnings)
@@ -1629,7 +1731,7 @@ Examples:
 
 		prompter := setup.NewPrompter()
 
-		fmt.Printf("Found %d models (VRAM \"unknown\" means the requirement is not published; check it fits before selecting):\n\n", len(entries))
+		fmt.Printf("Found %d models (VRAM \"unknown\" means nothing could size it; check it fits before selecting):\n\n", len(entries))
 		idx, err := prompter.AskSelection("Select a model to serve:", options)
 		if err != nil {
 			return fmt.Errorf("selection failed: %v", err)
@@ -1650,8 +1752,8 @@ Examples:
 
 		// Determine GPU memory in MB
 		gpuMemoryMB := 0
-		if selected.MinVRAMGB > 0 {
-			gpuMemoryMB = selected.MinVRAMGB * 1000
+		if v := selected.vramGiB(); v > 0 {
+			gpuMemoryMB = int(v * 1024)
 		} else if vramPerGPU > 0 {
 			gpuMemoryMB = vramPerGPU * 1000
 		}
@@ -1817,7 +1919,8 @@ func runAutoSelectModel(cctx *cli.Context, cfg *conf.ComputeNode, cpRepoPath, se
 		topN = 1
 	}
 
-	entries, err := fetchModelDemand(serviceURL, cctx.String("category"), vramPerGPU, totalVRAM, vramPerGPU > 0)
+	sizing := demandSizing{ctx: cctx.Context, cpRepoPath: cpRepoPath, policy: cfg.Inference.AutoSwitch, hardware: hardware, vramPerGPU: vramPerGPU}
+	entries, _, err := fetchModelDemand(sizing, serviceURL, cctx.String("category"), totalVRAM, vramPerGPU > 0)
 	if err != nil {
 		return err
 	}
@@ -1890,7 +1993,7 @@ func runAutoSelectModel(cctx *cli.Context, cfg *conf.ComputeNode, cpRepoPath, se
 			continue
 		}
 
-		gpuMemoryMB := e.MinVRAMGB * 1000
+		gpuMemoryMB := int(e.vramGiB() * 1024)
 		if gpuMemoryMB == 0 {
 			name := localModel
 			if name == "" {
@@ -2026,7 +2129,7 @@ func runAutoSelectModel(cctx *cli.Context, cfg *conf.ComputeNode, cpRepoPath, se
 		color.Yellow("%d of the top-scoring model(s) are not served by any running local server:", len(unserved))
 		for _, e := range unserved {
 			score := autoSelectScore(e)
-			fmt.Printf("  %s (score %.2f, min VRAM %d GB)\n", e.ModelID, score, e.MinVRAMGB)
+			fmt.Printf("  %s (score %.2f, VRAM %s)\n", e.ModelID, score, e.vramLabel())
 		}
 		fmt.Println()
 		fmt.Println("To serve one of them, start a local model server first, e.g.:")
