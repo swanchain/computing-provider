@@ -21,6 +21,8 @@ type fakeProxy struct {
 	disabled  map[string]bool
 	calls     []string
 	failFetch bool
+	weights   map[string]int64
+	strategy  string
 }
 
 func (p *fakeProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -36,7 +38,11 @@ func (p *fakeProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && r.URL.Path == "/v0/management/auth-files":
 		files := []map[string]any{}
 		for n := range p.files {
-			files = append(files, map[string]any{"name": n, "provider": "claude", "disabled": p.disabled[n]})
+			f := map[string]any{"name": n, "provider": "claude", "disabled": p.disabled[n]}
+			if w, ok := p.weights[n]; ok {
+				f["weight"] = w
+			}
+			files = append(files, f)
 		}
 		json.NewEncoder(w).Encode(map[string]any{"files": files})
 	case r.Method == http.MethodGet && r.URL.Path == "/v0/management/auth-files/download":
@@ -64,6 +70,30 @@ func (p *fakeProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		p.disabled[req.Name] = *req.Disabled
 		io.WriteString(w, `{"status":"ok"}`)
+	case r.Method == http.MethodPatch && r.URL.Path == "/v0/management/auth-files/fields":
+		var req struct {
+			Name   string `json:"name"`
+			Weight *int64 `json:"weight"`
+		}
+		json.NewDecoder(r.Body).Decode(&req)
+		if _, ok := p.files[req.Name]; !ok || req.Weight == nil {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if p.weights == nil {
+			p.weights = map[string]int64{}
+		}
+		p.weights[req.Name] = *req.Weight
+		io.WriteString(w, `{"status":"ok"}`)
+	case r.Method == http.MethodGet && r.URL.Path == "/v0/management/routing/strategy":
+		json.NewEncoder(w).Encode(map[string]string{"strategy": p.strategy})
+	case r.Method == http.MethodPut && r.URL.Path == "/v0/management/routing/strategy":
+		var req struct {
+			Value string `json:"value"`
+		}
+		json.NewDecoder(r.Body).Decode(&req)
+		p.strategy = req.Value
+		io.WriteString(w, `{"status":"ok"}`)
 	case r.Method == http.MethodDelete && r.URL.Path == "/v0/management/auth-files":
 		if _, ok := p.files[name]; !ok {
 			w.WriteHeader(http.StatusNotFound)
@@ -81,6 +111,7 @@ func newProxyActionService(t *testing.T) (*InferenceService, *fakeProxy, string)
 	fp := &fakeProxy{
 		files:    map[string]string{"claude-a@example.com.json": `{"type":"claude","refresh_token":"r"}`, "claude-b@example.com.json": `{"type":"claude"}`},
 		disabled: map[string]bool{},
+		strategy: "round-robin",
 	}
 	srv := httptest.NewServer(fp)
 	t.Cleanup(srv.Close)
@@ -182,5 +213,84 @@ func TestProxyActionsKeepTheKeyOnThisMachine(t *testing.T) {
 	err := s.SetProxyAccountDisabled(context.Background(), remote, "codex-a.json", true)
 	if err == nil || !strings.Contains(err.Error(), "loopback") {
 		t.Fatalf("err = %v, want refusal to send the key off this machine", err)
+	}
+}
+
+// Weights are written first and the proxy is then switched to weighted
+// round-robin, so it never runs the new strategy on the old weights.
+func TestSetProxyLoginWeights(t *testing.T) {
+	s, fp, ep := newProxyActionService(t)
+	ctx := context.Background()
+	err := s.SetProxyAccountWeights(ctx, ep, map[string]int64{"claude-a@example.com.json": 3, "claude-b@example.com.json": 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fp.weights["claude-a@example.com.json"] != 3 || fp.weights["claude-b@example.com.json"] != 1 {
+		t.Errorf("weights = %v", fp.weights)
+	}
+	if fp.strategy != WeightedRoundRobin {
+		t.Errorf("strategy = %q, want %q", fp.strategy, WeightedRoundRobin)
+	}
+	lastPatch, put := -1, -1
+	for i, c := range fp.calls {
+		switch c {
+		case "PATCH /v0/management/auth-files/fields":
+			lastPatch = i
+		case "PUT /v0/management/routing/strategy":
+			put = i
+		}
+	}
+	if put < lastPatch {
+		t.Errorf("strategy switched before the weights were written: %v", fp.calls)
+	}
+
+	// Already weighted: the strategy is left alone.
+	fp.calls = nil
+	if err := s.SetProxyAccountWeights(ctx, ep, map[string]int64{"claude-a@example.com.json": 1}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range fp.calls {
+		if strings.HasPrefix(c, "PUT ") {
+			t.Errorf("strategy rewritten although already weighted: %v", fp.calls)
+		}
+	}
+
+	// The report carries both.
+	r := s.ProxyAccounts(ctx)
+	if len(r.Instances) != 1 || r.Instances[0].RoutingStrategy != WeightedRoundRobin {
+		t.Fatalf("report = %+v", r)
+	}
+	for _, a := range r.Instances[0].Accounts {
+		if a.File == "claude-a@example.com.json" && (a.Weight == nil || *a.Weight != 1) {
+			t.Errorf("weight not reported: %+v", a)
+		}
+	}
+}
+
+// A bad name or weight changes nothing at all.
+func TestSetProxyLoginWeightsRefusesBeforeChangingAnything(t *testing.T) {
+	s, fp, ep := newProxyActionService(t)
+	ctx := context.Background()
+	cases := []struct {
+		name    string
+		weights map[string]int64
+		want    error
+	}{
+		{"unknown login", map[string]int64{"claude-a@example.com.json": 2, "claude-x@example.com.json": 1}, ErrProxyAccountNotFound},
+		{"zero", map[string]int64{"claude-a@example.com.json": 0}, ErrInvalidProxyWeights},
+		{"too large", map[string]int64{"claude-a@example.com.json": maxProxyWeight + 1}, ErrInvalidProxyWeights},
+		{"path", map[string]int64{"../claude-a@example.com.json": 1}, ErrProxyAccountNotFound},
+		{"none", map[string]int64{}, ErrInvalidProxyWeights},
+	}
+	for _, c := range cases {
+		if err := s.SetProxyAccountWeights(ctx, ep, c.weights); !errors.Is(err, c.want) {
+			t.Errorf("%s: err = %v, want %v", c.name, err, c.want)
+		}
+	}
+	if len(fp.weights) != 0 || fp.strategy != "round-robin" {
+		t.Errorf("a refused request changed the proxy: weights %v, strategy %q", fp.weights, fp.strategy)
+	}
+	if err := s.SetProxyAccountWeights(ctx, "http://127.0.0.1:9", map[string]int64{"claude-a@example.com.json": 1}); !errors.Is(err, ErrProxyAccountNotFound) {
+		t.Errorf("a proxy no model uses: err = %v", err)
 	}
 }

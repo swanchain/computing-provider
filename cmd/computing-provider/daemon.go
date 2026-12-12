@@ -846,6 +846,26 @@ func runDaemon(cctx *cli.Context) error {
 		logs.GetLogger().Infof("Proxy login %s on %s %s by operator", req.File, req.Endpoint, map[bool]string{true: "disabled", false: "enabled"}[*req.Disabled])
 		c.JSON(200, gin.H{"status": "ok"})
 	})
+	proxyAdmin.POST("/weights", func(c *gin.Context) {
+		var req struct {
+			Endpoint string           `json:"endpoint"`
+			Weights  map[string]int64 `json:"weights"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil || len(req.Weights) == 0 {
+			c.JSON(400, gin.H{"error": "endpoint and weights are required"})
+			return
+		}
+		if err := inferenceService.SetProxyAccountWeights(c.Request.Context(), req.Endpoint, req.Weights); err != nil {
+			if errors.Is(err, computing.ErrInvalidProxyWeights) {
+				c.JSON(400, gin.H{"error": err.Error()})
+				return
+			}
+			proxyAccountError(c, err)
+			return
+		}
+		logs.GetLogger().Infof("Proxy login weights on %s set by operator: %v", req.Endpoint, req.Weights)
+		c.JSON(200, gin.H{"status": "ok"})
+	})
 	proxyAdmin.POST("/remove", func(c *gin.Context) {
 		var req struct {
 			Endpoint string `json:"endpoint"`

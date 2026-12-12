@@ -141,6 +141,8 @@ export const api = {
     postJson<{ status: string }>(`/models/${modelPath(id)}/placement`, { local_only: localOnly }),
   setProxyAccountDisabled: (endpoint: string, file: string, disabled: boolean) =>
     postJson<{ status: string }>('/proxy-accounts/status', { endpoint, file, disabled }),
+  setProxyAccountWeights: (endpoint: string, weights: Record<string, number>) =>
+    postJson<{ status: string }>('/proxy-accounts/weights', { endpoint, weights }),
   removeProxyAccount: (endpoint: string, file: string) =>
     postJson<{ status: string; backup: string }>('/proxy-accounts/remove', { endpoint, file }),
 
