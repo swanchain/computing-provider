@@ -204,8 +204,9 @@ function Account({ a, modelIds, endpoint, othersEnabled, onChanged }: { a: Proxy
 // How the proxy shares requests among one provider's credentials: it uses the
 // highest priority tier with a usable credential and rotates within it, so
 // credentials in a lower tier take requests only while every higher one is
-// unavailable.
-function RequestSplit({ inst }: { inst: ProxyInstance }) {
+// unavailable. Under weighted round-robin each credential in the tier takes a
+// share in proportion to its weight.
+function RequestSplit({ inst, onChanged }: { inst: ProxyInstance; onChanged: () => void }) {
   const byProvider = new Map<string, ProxyAccount[]>();
   for (const a of inst.accounts) {
     if (a.disabled || !a.provider) continue;
@@ -213,32 +214,142 @@ function RequestSplit({ inst }: { inst: ProxyInstance }) {
   }
   const pools = [...byProvider.entries()].filter(([, list]) => list.length > 1);
   if (!pools.length) return null;
+  const weighted = inst.routing_strategy === 'weighted-round-robin';
   return <div className="space-y-4 border-b border-slate-800 p-4 sm:p-5">
     {pools.map(([provider, list]) => {
       const priorities = [...new Set(list.map((a) => a.priority ?? 0))].sort((x, y) => y - x);
       const balanced = priorities.length === 1;
       const total = list.reduce((s, a) => s + accountRequests(a), 0);
       const lifetime = list.reduce((s, a) => s + (a.requests?.total_success ?? 0) + (a.requests?.total_failed ?? 0), 0);
+      const shares = targetShares(list, weighted);
       return <div key={provider} className="min-w-0">
         <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
           <h4 className="text-sm font-semibold text-white">{providerName(provider)} · request split{inst.requests_window_start ? ' · ' + (windowIsFullDay(inst) ? 'last 24 h' : 'since ' + dateLabel(inst.requests_since)) : ''}</h4>
-          <span className={'text-xs ' + (balanced ? 'text-emerald-200' : 'text-amber-200')}>{balanced ? 'Balanced · rotates across ' + list.length + ' credentials' : 'Overflow · lower priority used only when higher is unavailable'}</span>
+          <span className={'text-xs ' + (balanced ? 'text-emerald-200' : 'text-amber-200')}>{!balanced ? 'Overflow · lower priority used only when higher is unavailable' : weighted ? 'Weighted · ' + list.length + ' credentials' : 'Balanced · rotates across ' + list.length + ' credentials'}</span>
         </div>
-        {total > 0 && <div className="mt-2 flex h-2 overflow-hidden rounded bg-slate-700" aria-hidden="true">
-          {list.map((a, i) => <div key={a.account} className="h-full" style={{ width: (accountRequests(a) / total) * 100 + '%', background: SERIES_COLOURS[i % SERIES_COLOURS.length] }} />)}
-        </div>}
+        {total > 0 && <SplitBar label="Actual" values={list.map((a) => accountRequests(a) / total * 100)} />}
+        {balanced && <SplitBar label="Target" values={shares} dim />}
         <ul className="mt-2 space-y-1 text-xs">
           {list.map((a, i) => <li key={a.account} className="flex items-start gap-2">
             <span className="mt-0.5 block h-2.5 w-2.5 shrink-0 rounded-sm" style={{ background: SERIES_COLOURS[i % SERIES_COLOURS.length] }} />
             <span className="min-w-0 flex-1 break-all text-slate-300">{a.account}{!balanced && <span className="ml-2 text-slate-400">priority {a.priority ?? 0}</span>}</span>
-            <span className="shrink-0 tabular-nums text-slate-300">{total ? ((accountRequests(a) / total) * 100).toFixed(0) + '%' : '—'}</span>
+            <span className="shrink-0 tabular-nums text-slate-300" title="Share of requests in this window">{total ? ((accountRequests(a) / total) * 100).toFixed(0) + '%' : '—'}</span>
+            {balanced && <span className="w-16 shrink-0 text-right tabular-nums text-slate-400" title="Target share">target {shares[i].toFixed(0)}%</span>}
             <span className="w-24 shrink-0 text-right tabular-nums text-slate-400">{accountRequests(a).toLocaleString()} req{a.requests?.failed ? ' · ' + a.requests.failed + ' failed' : ''}</span>
           </li>)}
         </ul>
         <p className="mt-2 text-xs text-slate-400">{(total ? 'Upstream attempts ' : 'No requests ') + windowLabel(inst) + (total ? ', failed attempts included.' : '.')}{lifetime > total ? ' ' + lifetime.toLocaleString() + ' since ' + dateLabel(inst.requests_since) + '.' : ''}</p>
+        {balanced && <SplitEditor inst={inst} provider={provider} list={list} shares={shares} weighted={weighted} onChanged={onChanged} />}
       </div>;
     })}
   </div>;
+}
+
+// The share each credential is meant to take: by weight under weighted
+// round-robin (an unset weight counts as 1), evenly otherwise.
+function targetShares(list: ProxyAccount[], weighted: boolean) {
+  const w = list.map((a) => (weighted ? Math.max(a.weight ?? 1, 0) : 1));
+  const sum = w.reduce((s, x) => s + x, 0) || 1;
+  return w.map((x) => (x / sum) * 100);
+}
+
+function SplitBar({ label, values, dim }: { label: string; values: number[]; dim?: boolean }) {
+  return <div className="mt-2 flex items-center gap-2">
+    <span className="w-12 shrink-0 text-xs text-slate-400">{label}</span>
+    <div className="flex h-2 min-w-0 flex-1 overflow-hidden rounded bg-slate-700" aria-hidden="true">
+      {values.map((v, i) => <div key={i} className={'h-full' + (dim ? ' opacity-70' : '')} style={{ width: v + '%', background: SERIES_COLOURS[i % SERIES_COLOURS.length] }} />)}
+    </div>
+  </div>;
+}
+
+// Sets each credential's share. The percentages are sent as the weights, so
+// the proxy's own figures read back as the same numbers. Only sign-ins carry
+// a weight this node can set; a pool with an API key in it is left as is.
+function SplitEditor({ inst, provider, list, shares, weighted, onChanged }: { inst: ProxyInstance; provider: string; list: ProxyAccount[]; shares: number[]; weighted: boolean; onChanged: () => void }) {
+  const readOnly = useContext(ReadOnly);
+  const [draft, setDraft] = useState<number[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  if (readOnly || !inst.routing_strategy) return null;
+  const files = list.map((a) => a.file);
+  if (files.some((f) => !f)) return <p className="mt-2 text-xs text-slate-500">The split cannot be set here while an API key shares this pool.</p>;
+  const name = providerName(provider);
+  if (!draft) {
+    return <div className="mt-2 flex flex-wrap items-center gap-2">
+      <button type="button" onClick={() => { setError(''); setDraft(roundToHundred(shares)); }} className="min-h-10 rounded-lg border border-slate-600 px-3 text-xs font-medium text-slate-200 hover:bg-slate-800 focus-visible:outline focus-visible:outline-sky-400">Set split…</button>
+      {!weighted && <span className="text-xs text-slate-500">The proxy rotates evenly today.</span>}
+    </div>;
+  }
+  const sum = draft.reduce((s, x) => s + x, 0);
+  const valid = draft.every((x) => Number.isInteger(x) && x >= 1 && x <= 100) && sum === 100;
+  const save = async () => {
+    if (!valid || busy) return;
+    const strategyNote = weighted ? '' : `\n\nThis switches the proxy at ${inst.endpoint} to weighted round-robin. Credentials of other providers on it keep an equal share unless you set one.`;
+    if (!window.confirm(`Set the ${name} split to ${list.map((a, i) => a.account + ' ' + draft[i] + '%').join(', ')}?${strategyNote}`)) return;
+    setBusy(true); setError('');
+    try {
+      const weights: Record<string, number> = {};
+      list.forEach((a, i) => { weights[a.file as string] = draft[i]; });
+      await api.setProxyAccountWeights(inst.endpoint, weights);
+      setDraft(null);
+      onChanged();
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    finally { setBusy(false); }
+  };
+  return <div className="mt-3 rounded-lg border border-slate-700 bg-slate-950/40 p-3">
+    <SplitBar label="New" values={draft.map((x) => (sum ? (x / sum) * 100 : 0))} />
+    <ul className="mt-2 space-y-2">
+      {list.map((a, i) => <li key={a.account} className="flex items-center gap-2 text-xs">
+        <span className="block h-2.5 w-2.5 shrink-0 rounded-sm" style={{ background: SERIES_COLOURS[i % SERIES_COLOURS.length] }} />
+        <label htmlFor={'split-' + provider + '-' + i} className="min-w-0 flex-1 break-all text-slate-300">{a.account}</label>
+        <input type="range" min={1} max={99} value={draft[i]} aria-hidden="true" tabIndex={-1}
+          onChange={(e) => setDraft(rebalance(draft, i, Number(e.target.value)))} className="hidden w-32 accent-sky-400 sm:block" />
+        <input id={'split-' + provider + '-' + i} type="number" inputMode="numeric" min={1} max={100} step={1} value={draft[i]} aria-label={a.account + ' share, percent'}
+          onChange={(e) => { const next = [...draft]; next[i] = Math.round(Number(e.target.value)); setDraft(next); }}
+          className="min-h-10 w-16 rounded border border-slate-600 bg-slate-900 px-2 text-right tabular-nums text-white focus-visible:outline focus-visible:outline-sky-400" />
+        <span className="text-slate-400">%</span>
+      </li>)}
+    </ul>
+    <p className={'mt-2 text-xs ' + (valid ? 'text-slate-400' : 'text-amber-200')}>{sum === 100 ? 'Each share from 1 to 100%. ' : `Shares add up to ${sum}%; they must add up to 100%. `}Quotas and cooldowns still move requests to the others while a credential is unavailable.</p>
+    {error && <p role="alert" className="mt-2 break-words text-xs text-amber-200">{error}</p>}
+    <div className="mt-3 flex flex-wrap gap-2">
+      <button type="button" onClick={() => void save()} disabled={!valid || busy} className="min-h-10 rounded-lg bg-sky-600 px-3 text-xs font-medium text-white hover:bg-sky-500 focus-visible:outline focus-visible:outline-sky-300 disabled:cursor-not-allowed disabled:opacity-50">{busy ? 'Saving…' : 'Save split'}</button>
+      <button type="button" onClick={() => setDraft(roundToHundred(list.map(() => 100 / list.length)))} disabled={busy} className="min-h-10 rounded-lg border border-slate-600 px-3 text-xs text-slate-200 hover:bg-slate-800 focus-visible:outline focus-visible:outline-sky-400">Even</button>
+      <button type="button" onClick={() => { setDraft(null); setError(''); }} disabled={busy} className="min-h-10 rounded-lg px-3 text-xs text-slate-300 hover:bg-slate-800 focus-visible:outline focus-visible:outline-sky-400">Cancel</button>
+    </div>
+  </div>;
+}
+
+// Whole percentages that add up to 100, at least 1 each.
+function roundToHundred(values: number[]) {
+  const floors = values.map((v) => Math.max(1, Math.floor(v)));
+  let rest = 100 - floors.reduce((s, x) => s + x, 0);
+  const order = values.map((v, i) => [v - Math.floor(v), i] as const).sort((a, b) => b[0] - a[0]);
+  for (let k = 0; rest > 0 && k < order.length * 100; k++, rest--) floors[order[k % order.length][1]]++;
+  for (let k = 0; rest < 0 && k < order.length * 100; k++) {
+    const i = order[order.length - 1 - (k % order.length)][1];
+    if (floors[i] > 1) { floors[i]--; rest++; }
+  }
+  return floors;
+}
+
+// Moving one slider takes the difference from the others in proportion, so
+// the total stays at 100.
+function rebalance(draft: number[], index: number, value: number) {
+  const others = draft.map((x, i) => (i === index ? 0 : x));
+  const othersSum = others.reduce((s, x) => s + x, 0);
+  const left = 100 - value;
+  const next = draft.map((_, i) => (i === index ? value : othersSum ? (others[i] / othersSum) * left : left / (draft.length - 1)));
+  const fixed = roundToHundred(next);
+  if (fixed[index] !== value) {
+    // Rounding may have nudged the one being dragged; put it back and take
+    // the difference from the largest other share.
+    const diff = fixed[index] - value;
+    fixed[index] = value;
+    const j = fixed.reduce((best, x, i) => (i !== index && x > fixed[best] ? i : best), index === 0 ? 1 : 0);
+    fixed[j] = Math.max(1, fixed[j] + diff);
+  }
+  return fixed;
 }
 
 function Instance({ inst, onChanged }: { inst: ProxyInstance; onChanged: () => void }) {
@@ -263,7 +374,7 @@ function Instance({ inst, onChanged }: { inst: ProxyInstance; onChanged: () => v
     {inst.error ? <p role="alert" className="break-words p-5 text-sm text-amber-200">Account status unavailable: {inst.error}</p> : <>
       {!inst.accounts.length && <p className="p-5 text-sm text-amber-200">No accounts configured. Requests through this proxy will fail.</p>}
       {!!inst.accounts.length && !enabled.length && <p className="p-5 text-sm text-amber-200">All accounts are disabled. This proxy cannot serve requests.</p>}
-      <RequestSplit inst={inst} />
+      <RequestSplit inst={inst} onChanged={onChanged} />
       <ul className="divide-y divide-slate-800">{enabled.map((a) => <Account key={a.provider + ':' + (a.file ?? a.account)} a={a} modelIds={inst.models} endpoint={inst.endpoint} othersEnabled={othersEnabled(a)} onChanged={onChanged} />)}</ul>
       {!!disabled.length && <div className="border-t border-slate-800">
         <p className="px-5 pt-3 text-xs font-medium uppercase tracking-wide text-slate-500">Switched off · {disabled.length}</p>

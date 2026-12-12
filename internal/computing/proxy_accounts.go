@@ -68,6 +68,10 @@ type ProxyAccount struct {
 	// with a usable credential and rotate among the credentials in it, so a
 	// lower tier is overflow only.
 	Priority int `json:"priority"`
+	// Weight is the login's share under the proxy's weighted-round-robin
+	// strategy, among the credentials of its priority tier. Nil when unset,
+	// which the proxy counts as 1; ignored under any other strategy.
+	Weight *int64 `json:"weight,omitempty"`
 	// Requests counts the upstream attempts this node drained from the
 	// proxy's usage queue for this credential: the last 24 hours (or since
 	// RequestsSince, if that is later) and, as totals, since RequestsSince;
@@ -112,6 +116,10 @@ type ProxyInstance struct {
 	// RequestsWindowStart is where each account's success/failed counts
 	// begin: 24 hours ago, or RequestsSince when the node is younger.
 	RequestsWindowStart *time.Time `json:"requests_window_start,omitempty"`
+	// RoutingStrategy is how the proxy picks among the credentials that can
+	// serve a request: round-robin, weighted-round-robin or fill-first. Empty
+	// when the proxy did not say.
+	RoutingStrategy string `json:"routing_strategy,omitempty"`
 }
 
 // ProxyModelUsage is one model's measured token consumption through a proxy.
@@ -140,6 +148,7 @@ type authFilesResponse struct {
 		Name          string `json:"name"`
 		AuthIndex     string `json:"auth_index"`
 		Priority      int    `json:"priority"`
+		Weight        *int64 `json:"weight"`
 		Disabled      bool   `json:"disabled"`
 		Unavailable   bool   `json:"unavailable"`
 		Success       int64  `json:"success"`
@@ -286,7 +295,7 @@ func (s *InferenceService) ProxyAccounts(ctx context.Context) ProxyAccountsRepor
 				Account: f.Account, Provider: f.Provider, Status: f.Status, StatusMessage: f.StatusMessage,
 				Disabled: f.Disabled, Unavailable: f.Unavailable, Success: f.Success, Failed: f.Failed,
 				Windows: quotaWindows(f.Quota.Signals), QuotaObservedAt: f.Quota.ObservedAt, Cooldowns: []ProxyCooldown{},
-				Kind: "login", File: f.Name, Priority: f.Priority, Requests: credentialRequests(tallies, f.AuthIndex, now),
+				Kind: "login", File: f.Name, Priority: f.Priority, Weight: f.Weight, Requests: credentialRequests(tallies, f.AuthIndex, now),
 			}
 			if a.Account == "" {
 				a.Account = f.Email
@@ -321,6 +330,7 @@ func (s *InferenceService) ProxyAccounts(ctx context.Context) ProxyAccountsRepor
 		}
 		if err == nil {
 			inst.Accounts = append(inst.Accounts, b.configKeyAccounts(ctx, ep, tallies, now)...)
+			inst.RoutingStrategy = b.routingStrategy(ctx, ep)
 		}
 		inst.TokensIn24h, inst.TokensOut24h, inst.Measured24h, inst.ModelUsage24h = proxyTokens24h(ep, names[ep].Names)
 		report.Instances = append(report.Instances, inst)

@@ -551,6 +551,8 @@ export interface ProxyAccount {
   cooldowns: ProxyCooldown[];
   /** Routing tier: requests rotate within the highest tier with a usable credential. */
   priority?: number;
+  /** Share under weighted-round-robin, relative within the priority tier; absent means 1. */
+  weight?: number;
   /** Upstream attempts seen in the proxy's usage queue: success/failed from requests_window_start (at most 24 h), totals since requests_since. */
   requests?: ProxyCredentialRequests;
 }
@@ -571,6 +573,8 @@ export interface ProxyInstance {
   requests_since?: string;
   /** Where each account's success/failed counts begin: 24 h ago, or requests_since if later. */
   requests_window_start?: string;
+  /** How the proxy picks among credentials: round-robin, weighted-round-robin or fill-first. Absent on older nodes and proxies. */
+  routing_strategy?: string;
 }
 
 export interface ProxyModelUsage {

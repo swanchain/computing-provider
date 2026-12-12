@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -144,4 +145,100 @@ func (s *InferenceService) saveRemovedLogin(ep, file string, raw []byte) (string
 		return "", err
 	}
 	return path, nil
+}
+
+// WeightedRoundRobin is the CLIProxyAPI routing strategy under which each
+// credential takes requests in proportion to its weight.
+const WeightedRoundRobin = "weighted-round-robin"
+
+// ErrInvalidProxyWeights is returned for a request the proxy would refuse:
+// no weights, or one outside what the proxy accepts.
+var ErrInvalidProxyWeights = errors.New("invalid weights")
+
+// maxProxyWeight is the largest weight CLIProxyAPI accepts.
+const maxProxyWeight = 1_000_000
+
+// routingStrategy reads how the proxy at ep picks among credentials, or ""
+// when it does not say (an older proxy answers 404).
+func (b *BackendUsageSampler) routingStrategy(ctx context.Context, ep string) string {
+	var out struct {
+		Strategy string `json:"strategy"`
+	}
+	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := b.management(cctx, ep+"/v0/management/routing/strategy", &out); err != nil {
+		return ""
+	}
+	return out.Strategy
+}
+
+// SetProxyAccountWeights sets the share of requests each named login takes,
+// and switches the proxy to weighted round-robin if it is not using it
+// already. Weights are relative within a priority tier: 3 and 1 send three
+// requests to the first for every one to the second.
+//
+// Every login is checked before anything changes, so a bad name or weight
+// leaves the proxy as it was. The weights are written before the strategy
+// changes: switching first would run the proxy, briefly, on whatever weights
+// it held before.
+//
+// The strategy is the proxy's own and covers every provider it serves.
+// Credentials with no weight count as 1, so a pool nobody has weighted keeps
+// rotating evenly after the switch, as it did under plain round-robin.
+func (s *InferenceService) SetProxyAccountWeights(ctx context.Context, endpoint string, weights map[string]int64) error {
+	b := s.usageSampler
+	if b == nil || b.managementKey == "" {
+		return fmt.Errorf("set [Inference] CLIProxyManagementKey to manage proxy accounts")
+	}
+	if len(weights) == 0 {
+		return fmt.Errorf("%w: none given", ErrInvalidProxyWeights)
+	}
+	ep := strings.TrimRight(endpoint, "/")
+	if !s.proxyEndpointInUse(ep) {
+		return ErrProxyAccountNotFound
+	}
+	if !onThisMachine(ep) {
+		return fmt.Errorf("not on this machine — the CLIProxyAPI management key is only sent to a proxy on loopback")
+	}
+	for file, w := range weights {
+		if !validAuthFileName(file) {
+			return ErrProxyAccountNotFound
+		}
+		if w < 1 || w > maxProxyWeight {
+			return fmt.Errorf("%w: %s must be between 1 and %d; switch a login off instead of giving it no share", ErrInvalidProxyWeights, file, maxProxyWeight)
+		}
+	}
+
+	var files authFilesResponse
+	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if err := b.management(cctx, ep+"/v0/management/auth-files", &files); err != nil {
+		return err
+	}
+	listed := map[string]bool{}
+	for _, f := range files.Files {
+		listed[f.Name] = true
+	}
+	names := make([]string, 0, len(weights))
+	for file := range weights {
+		if !listed[file] {
+			return ErrProxyAccountNotFound
+		}
+		names = append(names, file)
+	}
+	sort.Strings(names)
+
+	for _, file := range names {
+		if err := b.managementRequest(cctx, http.MethodPatch, ep+"/v0/management/auth-files/fields",
+			map[string]any{"name": file, "weight": weights[file]}, nil); err != nil {
+			return fmt.Errorf("setting the weight of %s: %w", file, err)
+		}
+	}
+	if b.routingStrategy(cctx, ep) != WeightedRoundRobin {
+		if err := b.managementRequest(cctx, http.MethodPut, ep+"/v0/management/routing/strategy",
+			map[string]any{"value": WeightedRoundRobin}, nil); err != nil {
+			return fmt.Errorf("weights saved, but switching the proxy to weighted round-robin failed: %w", err)
+		}
+	}
+	return nil
 }
