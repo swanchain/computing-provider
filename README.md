@@ -6,7 +6,7 @@
 Turn your GPU — or a subscription-backed model proxy — into a paid inference
 endpoint on the [Swan Inference](https://inference.swanchain.io) marketplace.
 
-Latest release: [v0.8.0](https://github.com/swanchain/computing-provider/releases/tag/v0.8.0).
+Latest release: [v0.8.1](https://github.com/swanchain/computing-provider/releases/tag/v0.8.1).
 
 ![Computing Provider v0.7.1 dashboard overview with usage, estimated earnings, hub models, and GPU capacity](docs/images/dashboard.png)
 
@@ -252,6 +252,12 @@ computing-provider cliproxy prune            # disable logins that can no longer
 
 `status` reads credential metadata only — never a token — and exits non-zero on
 an expired or disabled login, so it works as a cron check.
+
+The dashboard's **Suppliers** view lists each proxy's sign-ins with plan, usage
+windows and expiry, and shows how requests split across one provider's
+sign-ins. **Set split** changes that share: it writes per-sign-in weights to the
+proxy and switches it to weighted round-robin. Request counts start over when
+the daemon restarts.
 
 **Use `--probe`.** A login can be unexpired and enabled yet still rejected
 upstream, and the proxy answers `/v1/models` from a static list either way — so
