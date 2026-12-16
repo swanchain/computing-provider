@@ -1005,6 +1005,7 @@ func (s *InferenceService) forwardToDockerModel(endpoint string, request json.Ra
 func (s *InferenceService) forwardToDockerModelContext(ctx context.Context, endpoint string, request json.RawMessage, modelID, localModel, apiKey string) (json.RawMessage, error) {
 	// Substitute model name if local_model is configured
 	modifiedRequest := s.substituteModelName(request, modelID, localModel)
+	modifiedRequest = s.adaptReasoningRequest(endpoint, modelID, modifiedRequest)
 
 	var headers http.Header
 	if apiKey != "" {
@@ -1014,7 +1015,21 @@ func (s *InferenceService) forwardToDockerModelContext(ctx context.Context, endp
 	httpClient := NewHttpClient(endpoint, headers)
 
 	var response json.RawMessage
-	if err := httpClient.PostJSONContext(ctx, "/v1/chat/completions", modifiedRequest, &response); err != nil {
+	err := httpClient.PostJSONContext(ctx, "/v1/chat/completions", modifiedRequest, &response)
+	if err != nil {
+		// A reasoning_effort the chat template does not define is answered
+		// with a 400 naming the levels it does: retry once with the nearest.
+		var reqMap map[string]interface{}
+		if json.Unmarshal(modifiedRequest, &reqMap) == nil && remapRejectedEffort(err, endpoint, modelID, reqMap) {
+			if retry, merr := json.Marshal(reqMap); merr == nil {
+				logs.GetLogger().Infof("Retrying %s with reasoning_effort %v: %v", modelID, reqMap["reasoning_effort"], err)
+				modifiedRequest = retry
+				response = nil
+				err = httpClient.PostJSONContext(ctx, "/v1/chat/completions", modifiedRequest, &response)
+			}
+		}
+	}
+	if err != nil {
 		return nil, fmt.Errorf("failed to forward request to Docker model: %w", err)
 	}
 
@@ -1027,6 +1042,35 @@ func (s *InferenceService) forwardToDockerModelContext(ctx context.Context, endp
 	response = postProcessResponse(modifiedRequest, response)
 
 	return response, nil
+}
+
+// adaptReasoningRequest maps the request's reasoning parameters onto ones the
+// backend accepts (see reasoning_compat.go). The request is returned
+// unchanged when there is nothing to map or it cannot be parsed.
+func (s *InferenceService) adaptReasoningRequest(endpoint, modelID string, request json.RawMessage) json.RawMessage {
+	var reqMap map[string]interface{}
+	if err := json.Unmarshal(request, &reqMap); err != nil {
+		return request
+	}
+	if !s.adaptReasoningMap(endpoint, modelID, reqMap) {
+		return request
+	}
+	out, err := json.Marshal(reqMap)
+	if err != nil {
+		return request
+	}
+	return out
+}
+
+// adaptReasoningMap is adaptReasoningRequest on a parsed request. The
+// backend's engine is only trusted for a model's own endpoint: a
+// local_endpoint may be a proxy in front of something else.
+func (s *InferenceService) adaptReasoningMap(endpoint, modelID string, reqMap map[string]interface{}) bool {
+	var b reasoningBackend
+	if m, ok := s.mapping(modelID); ok && m.Endpoint == endpoint {
+		b = reasoningBackendOf(m)
+	}
+	return adaptReasoning(reqMap, b, reasoningEffortLevels.get(endpoint, modelID))
 }
 
 // substituteModelName replaces the model name in the request if local_model is configured
@@ -1425,6 +1469,20 @@ func (s *InferenceService) streamFromDockerModel(endpoint string, request json.R
 // streamFromDockerModelContext is streamFromDockerModel bound to ctx:
 // cancelling it closes the connection, and the backend stops generating.
 func (s *InferenceService) streamFromDockerModelContext(ctx context.Context, endpoint string, request json.RawMessage, modelID, localModel, apiKey string, sendChunk func(chunk []byte, done bool) error) *StreamResult {
+	result := s.streamFromDockerModelOnce(ctx, endpoint, request, modelID, localModel, apiKey, sendChunk)
+	// A reasoning_effort the chat template does not define is refused with a
+	// 400 before anything streams. Recording the levels it names makes the
+	// second attempt send the nearest one.
+	if levels := unsupportedEffortLevels(result.Error); levels != nil && ctx.Err() == nil {
+		reasoningEffortLevels.set(endpoint, modelID, levels)
+		logs.GetLogger().Infof("Retrying stream for %s with a supported reasoning_effort (%v): %v", modelID, levels, result.Error)
+		result = s.streamFromDockerModelOnce(ctx, endpoint, request, modelID, localModel, apiKey, sendChunk)
+	}
+	return result
+}
+
+// streamFromDockerModelOnce makes one streaming request to the backend.
+func (s *InferenceService) streamFromDockerModelOnce(ctx context.Context, endpoint string, request json.RawMessage, modelID, localModel, apiKey string, sendChunk func(chunk []byte, done bool) error) *StreamResult {
 	result := &StreamResult{}
 
 	// Ensure stream is set to true in the request and request usage
@@ -1443,6 +1501,7 @@ func (s *InferenceService) streamFromDockerModelContext(ctx context.Context, end
 		logs.GetLogger().Debugf("Substituting model name in stream: %s -> %s", modelID, localModel)
 		reqMap["model"] = localModel
 	}
+	s.adaptReasoningMap(endpoint, modelID, reqMap)
 	modifiedRequest, err := json.Marshal(reqMap)
 	if err != nil {
 		result.Error = fmt.Errorf("failed to marshal modified request: %w", err)
