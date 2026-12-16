@@ -656,6 +656,19 @@ reason, without it. Responses and uploads are large, so the WebSocket read
 limit is 64 MB on both ends; at 1 MB one image response or upload dropped the
 whole connection.
 
+**Reasoning parameters.** A llama.cpp chat template answers a
+`reasoning_effort` it does not define (often `medium`, the OpenAI default)
+with a 400 that names the levels it does. The node retries once with the
+nearest level (minimal→low, medium→high, max→xhigh for low/high/xhigh) and
+remembers the levels per endpoint and model, so later requests are mapped
+before they are sent. For backends that render the chat template themselves
+(llama.cpp, vLLM, SGLang, from models.json), OpenRouter's
+`reasoning: {"enabled": false}` becomes
+`chat_template_kwargs.enable_thinking=false` and `reasoning.effort` becomes
+`reasoning_effort`; those backends otherwise ignore `reasoning` and think at
+length. A field the client set is never overwritten
+(`internal/computing/reasoning_compat.go`).
+
 The hub reads `model_declarations` in place of `model_hashes` whenever both
 are present, so a field that is only in `model_hashes` never reaches it. Each
 declaration carries the weight hash from the model's manifest and a

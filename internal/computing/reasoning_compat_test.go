@@ -1,0 +1,157 @@
+package computing
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+)
+
+func TestNearestEffort(t *testing.T) {
+	levels := []string{"low", "high", "xhigh"}
+	for want, exp := range map[string]string{
+		"minimal": "low", "low": "low", "medium": "high", "high": "high", "xhigh": "xhigh", "max": "xhigh", "weird": "high",
+	} {
+		got, ok := nearestEffort(want, levels)
+		if !ok || got != exp {
+			t.Errorf("nearestEffort(%q) = %q, %v; want %q", want, got, ok, exp)
+		}
+	}
+	if _, ok := nearestEffort("medium", nil); ok {
+		t.Error("no known levels must leave the effort alone")
+	}
+}
+
+func TestAdaptReasoningDisableThinking(t *testing.T) {
+	req := map[string]interface{}{"reasoning": map[string]interface{}{"enabled": false}}
+	if !adaptReasoning(req, true, nil) {
+		t.Fatal("reasoning.enabled=false not mapped")
+	}
+	kw, _ := req["chat_template_kwargs"].(map[string]interface{})
+	if kw["enable_thinking"] != false {
+		t.Fatalf("chat_template_kwargs = %v", req["chat_template_kwargs"])
+	}
+
+	// Not for a backend without a chat template: the field could be refused.
+	req = map[string]interface{}{"reasoning": map[string]interface{}{"enabled": false}}
+	if adaptReasoning(req, false, nil) || req["chat_template_kwargs"] != nil {
+		t.Fatal("chat_template_kwargs added for a non-template backend")
+	}
+
+	// A value the client set is kept.
+	req = map[string]interface{}{
+		"reasoning":            map[string]interface{}{"enabled": false},
+		"chat_template_kwargs": map[string]interface{}{"enable_thinking": true},
+	}
+	adaptReasoning(req, true, nil)
+	if req["chat_template_kwargs"].(map[string]interface{})["enable_thinking"] != true {
+		t.Fatal("client's enable_thinking overwritten")
+	}
+}
+
+func TestAdaptReasoningEffort(t *testing.T) {
+	req := map[string]interface{}{"reasoning": map[string]interface{}{"effort": "medium"}}
+	adaptReasoning(req, true, []string{"low", "high", "xhigh"})
+	if req["reasoning_effort"] != "high" {
+		t.Fatalf("reasoning.effort medium -> %v, want high", req["reasoning_effort"])
+	}
+	req = map[string]interface{}{"reasoning_effort": "max"}
+	adaptReasoning(req, false, []string{"low", "high", "xhigh"})
+	if req["reasoning_effort"] != "xhigh" {
+		t.Fatalf("max -> %v, want xhigh", req["reasoning_effort"])
+	}
+}
+
+// fakeTemplateBackend answers like llama.cpp: a reasoning_effort outside
+// low/high/xhigh is a 400 naming those levels. It records each effort it saw.
+func fakeTemplateBackend(t *testing.T) (*httptest.Server, func() []interface{}) {
+	var mu sync.Mutex
+	var seen []interface{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var req map[string]interface{}
+		_ = json.Unmarshal(body, &req)
+		mu.Lock()
+		seen = append(seen, req["reasoning_effort"])
+		mu.Unlock()
+		if e, ok := req["reasoning_effort"].(string); ok && e != "low" && e != "high" && e != "xhigh" {
+			w.WriteHeader(400)
+			fmt.Fprintf(w, `{"error":{"code":400,"message":"reasoning_effort \"%s\" is not supported by the chat template, supported levels: low, high, xhigh","type":"invalid_request_error"}}`, e)
+			return
+		}
+		if req["stream"] == true {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n")
+			return
+		}
+		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"ok"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`)
+	}))
+	t.Cleanup(srv.Close)
+	return srv, func() []interface{} { mu.Lock(); defer mu.Unlock(); return append([]interface{}(nil), seen...) }
+}
+
+func TestForwardRetriesUnsupportedEffort(t *testing.T) {
+	srv, seen := fakeTemplateBackend(t)
+	model := "test/forward-effort"
+	s := &InferenceService{modelMappings: map[string]ModelMapping{model: {Endpoint: srv.URL, Format: "gguf"}}}
+
+	req := json.RawMessage(`{"model":"` + model + `","messages":[{"role":"user","content":"hi"}],"reasoning_effort":"medium"}`)
+	if _, err := s.forwardToDockerModelContext(context.Background(), srv.URL, req, model, "", ""); err != nil {
+		t.Fatalf("forward: %v", err)
+	}
+	if got := seen(); len(got) != 2 || got[0] != "medium" || got[1] != "high" {
+		t.Fatalf("efforts sent = %v, want [medium high]", got)
+	}
+	// Learned: the next request is mapped before it is sent.
+	if _, err := s.forwardToDockerModelContext(context.Background(), srv.URL, req, model, "", ""); err != nil {
+		t.Fatalf("second forward: %v", err)
+	}
+	if got := seen(); len(got) != 3 || got[2] != "high" {
+		t.Fatalf("efforts sent = %v, want third to be high", got)
+	}
+}
+
+func TestStreamRetriesUnsupportedEffort(t *testing.T) {
+	srv, seen := fakeTemplateBackend(t)
+	model := "test/stream-effort"
+	s := &InferenceService{modelMappings: map[string]ModelMapping{model: {Endpoint: srv.URL, Format: "gguf"}}}
+
+	req := json.RawMessage(`{"model":"` + model + `","messages":[{"role":"user","content":"hi"}],"reasoning_effort":"minimal"}`)
+	var chunks int
+	res := s.streamFromDockerModelContext(context.Background(), srv.URL, req, model, "", "", func(chunk []byte, done bool) error {
+		chunks++
+		return nil
+	})
+	if res.Error != nil {
+		t.Fatalf("stream: %v", res.Error)
+	}
+	if got := seen(); len(got) != 2 || got[0] != "minimal" || got[1] != "low" {
+		t.Fatalf("efforts sent = %v, want [minimal low]", got)
+	}
+	if chunks == 0 {
+		t.Fatal("no chunks forwarded after retry")
+	}
+}
+
+func TestForwardDoesNotRetryOtherErrors(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.WriteHeader(400)
+		fmt.Fprint(w, `{"error":{"message":"context length exceeded","type":"invalid_request_error"}}`)
+	}))
+	defer srv.Close()
+	model := "test/other-400"
+	s := &InferenceService{modelMappings: map[string]ModelMapping{model: {Endpoint: srv.URL, Format: "gguf"}}}
+	req := json.RawMessage(`{"model":"` + model + `","messages":[],"reasoning_effort":"medium"}`)
+	if _, err := s.forwardToDockerModelContext(context.Background(), srv.URL, req, model, "", ""); err == nil {
+		t.Fatal("expected error")
+	}
+	if calls != 1 {
+		t.Fatalf("backend called %d times, want 1", calls)
+	}
+}

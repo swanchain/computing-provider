@@ -1,0 +1,187 @@
+package computing
+
+import (
+	"errors"
+	"regexp"
+	"strings"
+	"sync"
+)
+
+// Reasoning parameters arrive in more spellings than any one backend accepts.
+//
+//   - reasoning_effort: OpenAI clients often default to "medium", and a
+//     llama.cpp chat template answers any level it does not define with a 400
+//     ("reasoning_effort \"medium\" is not supported by the chat template,
+//     supported levels: low, high, xhigh"). The node learns the levels from
+//     that answer, retries once with the nearest one, and maps every later
+//     request for the same backend and model before sending it.
+//   - reasoning: {"enabled": false} (OpenRouter's spelling) is ignored by
+//     llama.cpp, vLLM and SGLang, so the model thinks at length anyway. For
+//     those backends it becomes chat_template_kwargs.enable_thinking=false,
+//     and reasoning.effort becomes reasoning_effort.
+//
+// A field the client set itself is never overwritten.
+
+// effortOrder ranks reasoning_effort levels from least to most thinking.
+var effortOrder = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
+
+func effortRank(level string) int {
+	for i, l := range effortOrder {
+		if l == level {
+			return i
+		}
+	}
+	return -1
+}
+
+// nearestEffort picks the supported level closest to want: the lowest
+// supported level at or above it, else the highest supported level. So with
+// low/high/xhigh, minimal→low, medium→high and max→xhigh. An unranked level
+// maps to "high" when offered, the usual default.
+func nearestEffort(want string, supported []string) (string, bool) {
+	if len(supported) == 0 {
+		return "", false
+	}
+	for _, s := range supported {
+		if s == want {
+			return want, true
+		}
+	}
+	r := effortRank(want)
+	if r < 0 {
+		for _, s := range supported {
+			if s == "high" {
+				return s, true
+			}
+		}
+		return "", false
+	}
+	best, bestRank := "", -1
+	highest, highestRank := "", -1
+	for _, s := range supported {
+		sr := effortRank(s)
+		if sr < 0 {
+			continue
+		}
+		if sr >= r && (bestRank < 0 || sr < bestRank) {
+			best, bestRank = s, sr
+		}
+		if sr > highestRank {
+			highest, highestRank = s, sr
+		}
+	}
+	if best != "" {
+		return best, true
+	}
+	if highest != "" {
+		return highest, true
+	}
+	return "", false
+}
+
+var unsupportedEffortRe = regexp.MustCompile(`reasoning_effort "([^"]*)" is not supported by the chat template, supported levels: ([A-Za-z0-9_, ]+)`)
+
+// unsupportedEffortLevels reads the levels a backend offered out of its
+// rejection of a reasoning_effort, or nil when err is not that rejection.
+func unsupportedEffortLevels(err error) []string {
+	var mse *ModelServerError
+	if !errors.As(err, &mse) || mse.StatusCode != 400 {
+		return nil
+	}
+	m := unsupportedEffortRe.FindStringSubmatch(mse.Message)
+	if m == nil {
+		m = unsupportedEffortRe.FindStringSubmatch(string(mse.Body))
+	}
+	if m == nil {
+		return nil
+	}
+	var levels []string
+	for _, l := range strings.Split(m[2], ",") {
+		if l = strings.TrimSpace(l); l != "" {
+			levels = append(levels, l)
+		}
+	}
+	return levels
+}
+
+// effortLevelCache remembers, per backend endpoint and model, the levels its
+// chat template accepts, so only the first unsupported request pays a retry.
+type effortLevelCache struct {
+	mu     sync.Mutex
+	levels map[string][]string
+}
+
+func (c *effortLevelCache) get(endpoint, model string) []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.levels[endpoint+"\x00"+model]
+}
+
+func (c *effortLevelCache) set(endpoint, model string, levels []string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.levels == nil {
+		c.levels = make(map[string][]string)
+	}
+	c.levels[endpoint+"\x00"+model] = levels
+}
+
+var reasoningEffortLevels effortLevelCache
+
+// templateBackend reports whether a model's backend renders a chat template
+// itself and so understands chat_template_kwargs. Sending that field to a
+// hosted API or a proxy could be refused as an unknown parameter.
+func templateBackend(m ModelMapping) bool {
+	switch detectEngineName(m) {
+	case "llama.cpp", "vllm", "sglang":
+		return true
+	}
+	return false
+}
+
+// adaptReasoning rewrites the reasoning fields of a chat request in place and
+// reports whether it changed anything. supported is the backend's known
+// reasoning_effort levels, nil when not yet learned.
+func adaptReasoning(req map[string]interface{}, chatTemplate bool, supported []string) bool {
+	changed := false
+	if chatTemplate {
+		if r, ok := req["reasoning"].(map[string]interface{}); ok {
+			effort, _ := r["effort"].(string)
+			if enabled, ok := r["enabled"].(bool); (ok && !enabled) || effort == "none" {
+				kw, _ := req["chat_template_kwargs"].(map[string]interface{})
+				if kw == nil {
+					kw = map[string]interface{}{}
+				}
+				if _, set := kw["enable_thinking"]; !set {
+					kw["enable_thinking"] = false
+					req["chat_template_kwargs"] = kw
+					changed = true
+				}
+			} else if effort != "" {
+				if _, set := req["reasoning_effort"]; !set {
+					req["reasoning_effort"] = effort
+					changed = true
+				}
+			}
+		}
+	}
+	if want, ok := req["reasoning_effort"].(string); ok && want != "" && len(supported) > 0 {
+		if got, ok := nearestEffort(want, supported); ok && got != want {
+			req["reasoning_effort"] = got
+			changed = true
+		}
+	}
+	return changed
+}
+
+// remapRejectedEffort handles a backend's rejection of a reasoning_effort:
+// it records the levels the backend offered and maps req's effort to the
+// nearest one. True means req changed and is worth sending once more.
+func remapRejectedEffort(err error, endpoint, model string, req map[string]interface{}) bool {
+	levels := unsupportedEffortLevels(err)
+	if levels == nil {
+		return false
+	}
+	reasoningEffortLevels.set(endpoint, model, levels)
+	return adaptReasoning(req, false, levels)
+}
