@@ -1062,13 +1062,15 @@ func (s *InferenceService) adaptReasoningRequest(endpoint, modelID string, reque
 	return out
 }
 
-// adaptReasoningMap is adaptReasoningRequest on a parsed request.
-// chat_template_kwargs is only added for a model's own endpoint on a backend
-// that renders the chat template itself: a local_endpoint may be a proxy.
+// adaptReasoningMap is adaptReasoningRequest on a parsed request. The
+// backend's engine is only trusted for a model's own endpoint: a
+// local_endpoint may be a proxy in front of something else.
 func (s *InferenceService) adaptReasoningMap(endpoint, modelID string, reqMap map[string]interface{}) bool {
-	m, ok := s.mapping(modelID)
-	chatTemplate := ok && m.Endpoint == endpoint && templateBackend(m)
-	return adaptReasoning(reqMap, chatTemplate, reasoningEffortLevels.get(endpoint, modelID))
+	var b reasoningBackend
+	if m, ok := s.mapping(modelID); ok && m.Endpoint == endpoint {
+		b = reasoningBackendOf(m)
+	}
+	return adaptReasoning(reqMap, b, reasoningEffortLevels.get(endpoint, modelID))
 }
 
 // substituteModelName replaces the model name in the request if local_model is configured

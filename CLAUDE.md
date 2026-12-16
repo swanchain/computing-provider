@@ -666,7 +666,10 @@ before they are sent. For backends that render the chat template themselves
 `reasoning: {"enabled": false}` becomes
 `chat_template_kwargs.enable_thinking=false` and `reasoning.effort` becomes
 `reasoning_effort`; those backends otherwise ignore `reasoning` and think at
-length. A field the client set is never overwritten
+length. On llama.cpp, thinking turned off without an effort also gets
+`reasoning_effort: "none"`, since a server default effort
+(`--reasoning-effort low`) plus `enable_thinking=false` is refused by
+Qwen4's template as conflicting. A field the client set is never overwritten
 (`internal/computing/reasoning_compat.go`).
 
 The hub reads `model_declarations` in place of `model_hashes` whenever both

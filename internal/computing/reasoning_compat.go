@@ -19,6 +19,11 @@ import (
 //     llama.cpp, vLLM and SGLang, so the model thinks at length anyway. For
 //     those backends it becomes chat_template_kwargs.enable_thinking=false,
 //     and reasoning.effort becomes reasoning_effort.
+//   - On llama.cpp, thinking turned off with enable_thinking=false also gets
+//     reasoning_effort "none" when it carries no effort of its own. A server
+//     started with a default effort (--reasoning-effort low) otherwise
+//     renders both, and Qwen4's template refuses the pair as "Conflicting
+//     thinking settings" with a 500.
 //
 // A field the client set itself is never overwritten.
 
@@ -128,23 +133,33 @@ func (c *effortLevelCache) set(endpoint, model string, levels []string) {
 
 var reasoningEffortLevels effortLevelCache
 
-// templateBackend reports whether a model's backend renders a chat template
-// itself and so understands chat_template_kwargs. Sending that field to a
-// hosted API or a proxy could be refused as an unknown parameter.
-func templateBackend(m ModelMapping) bool {
+// reasoningBackend is what a model's backend understands of the reasoning
+// fields. chatTemplate: it renders the chat template itself and so takes
+// chat_template_kwargs (sending that to a hosted API or a proxy could be
+// refused as an unknown parameter). effortNone: it takes reasoning_effort
+// "none" even though its rejection of other levels does not list it, as
+// llama.cpp does.
+type reasoningBackend struct {
+	chatTemplate bool
+	effortNone   bool
+}
+
+func reasoningBackendOf(m ModelMapping) reasoningBackend {
 	switch detectEngineName(m) {
-	case "llama.cpp", "vllm", "sglang":
-		return true
+	case "llama.cpp":
+		return reasoningBackend{chatTemplate: true, effortNone: true}
+	case "vllm", "sglang":
+		return reasoningBackend{chatTemplate: true}
 	}
-	return false
+	return reasoningBackend{}
 }
 
 // adaptReasoning rewrites the reasoning fields of a chat request in place and
 // reports whether it changed anything. supported is the backend's known
 // reasoning_effort levels, nil when not yet learned.
-func adaptReasoning(req map[string]interface{}, chatTemplate bool, supported []string) bool {
+func adaptReasoning(req map[string]interface{}, b reasoningBackend, supported []string) bool {
 	changed := false
-	if chatTemplate {
+	if b.chatTemplate {
 		if r, ok := req["reasoning"].(map[string]interface{}); ok {
 			effort, _ := r["effort"].(string)
 			if enabled, ok := r["enabled"].(bool); (ok && !enabled) || effort == "none" {
@@ -165,10 +180,30 @@ func adaptReasoning(req map[string]interface{}, chatTemplate bool, supported []s
 			}
 		}
 	}
+	if b.effortNone {
+		if kw, ok := req["chat_template_kwargs"].(map[string]interface{}); ok && kw["enable_thinking"] == false {
+			if _, set := req["reasoning_effort"]; !set {
+				req["reasoning_effort"] = "none"
+				changed = true
+			}
+		}
+	}
 	if want, ok := req["reasoning_effort"].(string); ok && want != "" && len(supported) > 0 {
-		if got, ok := nearestEffort(want, supported); ok && got != want {
-			req["reasoning_effort"] = got
-			changed = true
+		switch {
+		case want == "none" && b.effortNone:
+			// Accepted although the backend's list of levels leaves it out.
+		case want == "none":
+			if !containsString(supported, "none") {
+				// No level means "off"; mapping to the lowest would turn
+				// thinking on. Leave the choice to the template's default.
+				delete(req, "reasoning_effort")
+				changed = true
+			}
+		default:
+			if got, ok := nearestEffort(want, supported); ok && got != want {
+				req["reasoning_effort"] = got
+				changed = true
+			}
 		}
 	}
 	return changed
@@ -183,5 +218,5 @@ func remapRejectedEffort(err error, endpoint, model string, req map[string]inter
 		return false
 	}
 	reasoningEffortLevels.set(endpoint, model, levels)
-	return adaptReasoning(req, false, levels)
+	return adaptReasoning(req, reasoningBackend{}, levels)
 }

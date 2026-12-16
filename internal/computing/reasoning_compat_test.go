@@ -28,7 +28,7 @@ func TestNearestEffort(t *testing.T) {
 
 func TestAdaptReasoningDisableThinking(t *testing.T) {
 	req := map[string]interface{}{"reasoning": map[string]interface{}{"enabled": false}}
-	if !adaptReasoning(req, true, nil) {
+	if !adaptReasoning(req, reasoningBackend{chatTemplate: true}, nil) {
 		t.Fatal("reasoning.enabled=false not mapped")
 	}
 	kw, _ := req["chat_template_kwargs"].(map[string]interface{})
@@ -38,7 +38,7 @@ func TestAdaptReasoningDisableThinking(t *testing.T) {
 
 	// Not for a backend without a chat template: the field could be refused.
 	req = map[string]interface{}{"reasoning": map[string]interface{}{"enabled": false}}
-	if adaptReasoning(req, false, nil) || req["chat_template_kwargs"] != nil {
+	if adaptReasoning(req, reasoningBackend{}, nil) || req["chat_template_kwargs"] != nil {
 		t.Fatal("chat_template_kwargs added for a non-template backend")
 	}
 
@@ -47,7 +47,7 @@ func TestAdaptReasoningDisableThinking(t *testing.T) {
 		"reasoning":            map[string]interface{}{"enabled": false},
 		"chat_template_kwargs": map[string]interface{}{"enable_thinking": true},
 	}
-	adaptReasoning(req, true, nil)
+	adaptReasoning(req, reasoningBackend{chatTemplate: true}, nil)
 	if req["chat_template_kwargs"].(map[string]interface{})["enable_thinking"] != true {
 		t.Fatal("client's enable_thinking overwritten")
 	}
@@ -55,12 +55,12 @@ func TestAdaptReasoningDisableThinking(t *testing.T) {
 
 func TestAdaptReasoningEffort(t *testing.T) {
 	req := map[string]interface{}{"reasoning": map[string]interface{}{"effort": "medium"}}
-	adaptReasoning(req, true, []string{"low", "high", "xhigh"})
+	adaptReasoning(req, reasoningBackend{chatTemplate: true}, []string{"low", "high", "xhigh"})
 	if req["reasoning_effort"] != "high" {
 		t.Fatalf("reasoning.effort medium -> %v, want high", req["reasoning_effort"])
 	}
 	req = map[string]interface{}{"reasoning_effort": "max"}
-	adaptReasoning(req, false, []string{"low", "high", "xhigh"})
+	adaptReasoning(req, reasoningBackend{}, []string{"low", "high", "xhigh"})
 	if req["reasoning_effort"] != "xhigh" {
 		t.Fatalf("max -> %v, want xhigh", req["reasoning_effort"])
 	}
@@ -153,5 +153,47 @@ func TestForwardDoesNotRetryOtherErrors(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("backend called %d times, want 1", calls)
+	}
+}
+
+func TestAdaptReasoningThinkingOffOnLlamaCpp(t *testing.T) {
+	llama := reasoningBackend{chatTemplate: true, effortNone: true}
+	levels := []string{"low", "high", "xhigh"}
+
+	// OpenRouter's spelling: both fields, so a server default effort cannot conflict.
+	req := map[string]interface{}{"reasoning": map[string]interface{}{"enabled": false}}
+	adaptReasoning(req, llama, levels)
+	if req["reasoning_effort"] != "none" || req["chat_template_kwargs"].(map[string]interface{})["enable_thinking"] != false {
+		t.Fatalf("got %v", req)
+	}
+	// The client's own enable_thinking=false gets the effort too.
+	req = map[string]interface{}{"chat_template_kwargs": map[string]interface{}{"enable_thinking": false}}
+	adaptReasoning(req, llama, levels)
+	if req["reasoning_effort"] != "none" {
+		t.Fatalf("enable_thinking=false without effort -> %v", req["reasoning_effort"])
+	}
+	// "none" survives learned levels that do not list it.
+	req = map[string]interface{}{"reasoning_effort": "none"}
+	adaptReasoning(req, llama, levels)
+	if req["reasoning_effort"] != "none" {
+		t.Fatalf("none remapped to %v", req["reasoning_effort"])
+	}
+	// An effort the client chose is kept.
+	req = map[string]interface{}{"reasoning_effort": "high", "chat_template_kwargs": map[string]interface{}{"enable_thinking": false}}
+	adaptReasoning(req, llama, levels)
+	if req["reasoning_effort"] != "high" {
+		t.Fatalf("client effort overwritten: %v", req["reasoning_effort"])
+	}
+	// Elsewhere an unsupported "none" is dropped, never turned into "low".
+	req = map[string]interface{}{"reasoning_effort": "none"}
+	adaptReasoning(req, reasoningBackend{}, levels)
+	if _, set := req["reasoning_effort"]; set {
+		t.Fatalf("unsupported none kept as %v", req["reasoning_effort"])
+	}
+	// vLLM/SGLang get enable_thinking but not the llama.cpp-only "none".
+	req = map[string]interface{}{"reasoning": map[string]interface{}{"enabled": false}}
+	adaptReasoning(req, reasoningBackend{chatTemplate: true}, nil)
+	if _, set := req["reasoning_effort"]; set {
+		t.Fatal("reasoning_effort none sent to a non-llama.cpp backend")
 	}
 }
