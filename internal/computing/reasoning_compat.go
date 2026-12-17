@@ -202,11 +202,11 @@ func adaptReasoning(req map[string]interface{}, b reasoningBackend, supported []
 				delete(req, "reasoning_effort")
 			}
 			changed = true
-		case nil, string:
-		default:
+		case bool:
 			delete(req, "reasoning_effort")
 			changed = true
 		}
+		// A number is left alone: SGLang accepts a float effort.
 	}
 	if b.effortNone {
 		if kw, ok := req["chat_template_kwargs"].(map[string]interface{}); ok && kw["enable_thinking"] == false {

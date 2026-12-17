@@ -289,7 +289,6 @@ func TestAdaptReasoningObjectEffort(t *testing.T) {
 		{map[string]interface{}{"summary": "auto"}, nil},
 		{map[string]interface{}{"enabled": false}, "none"},
 		{true, nil},
-		{3.0, nil},
 	}
 	for _, c := range cases {
 		req := map[string]interface{}{"reasoning_effort": c.in}
@@ -304,6 +303,11 @@ func TestAdaptReasoningObjectEffort(t *testing.T) {
 		} else if got != c.want {
 			t.Errorf("%v: got %v, want %v", c.in, got, c.want)
 		}
+	}
+	// SGLang also accepts a float effort, so a number is passed through.
+	req0 := map[string]interface{}{"reasoning_effort": 0.5}
+	if adaptReasoning(req0, sglang, nil) || req0["reasoning_effort"] != 0.5 {
+		t.Errorf("number changed: %v", req0["reasoning_effort"])
 	}
 	// Without known levels the object is still unwrapped.
 	req := map[string]interface{}{"reasoning_effort": map[string]interface{}{"effort": "high"}}
