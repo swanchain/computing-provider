@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -14,7 +15,7 @@ import (
 func TestNearestEffort(t *testing.T) {
 	levels := []string{"low", "high", "xhigh"}
 	for want, exp := range map[string]string{
-		"minimal": "low", "low": "low", "medium": "high", "high": "high", "xhigh": "xhigh", "max": "xhigh", "weird": "high",
+		"minimal": "low", "low": "low", "medium": "high", "high": "high", "xhigh": "xhigh", "max": "xhigh",
 	} {
 		got, ok := nearestEffort(want, levels)
 		if !ok || got != exp {
@@ -195,5 +196,83 @@ func TestAdaptReasoningThinkingOffOnLlamaCpp(t *testing.T) {
 	adaptReasoning(req, reasoningBackend{chatTemplate: true}, nil)
 	if _, set := req["reasoning_effort"]; set {
 		t.Fatal("reasoning_effort none sent to a non-llama.cpp backend")
+	}
+}
+
+func TestNearestEffortUnranked(t *testing.T) {
+	if got, ok := nearestEffort("auto", []string{"low", "high"}); ok {
+		t.Fatalf("auto mapped to %q", got)
+	}
+}
+
+// sglangEffortError is SGLang's answer to reasoning_effort "auto".
+const sglangEffortError = `{"object":"error","message":"2 validation errors:\n  {'type': 'literal_error', 'loc': ('body', 'reasoning_effort', \"literal['none','minimal','low','medium','high','xhigh','ultra','max']\"), 'msg': \"Input should be 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'ultra' or 'max'\", 'input': 'auto'}\n  {'type': 'float_parsing', 'loc': ('body', 'reasoning_effort', 'constrained-float'), 'msg': 'Input should be a valid number', 'input': 'auto'}","type":"Bad Request","param":null,"code":400}`
+
+func TestUnsupportedEffortLevelsSGLang(t *testing.T) {
+	levels := unsupportedEffortLevels(parseModelServerError(400, []byte(sglangEffortError)))
+	want := []string{"none", "minimal", "low", "medium", "high", "xhigh", "ultra", "max"}
+	if fmt.Sprint(levels) != fmt.Sprint(want) {
+		t.Fatalf("levels = %v, want %v", levels, want)
+	}
+}
+
+func TestParseModelServerErrorFlatFormat(t *testing.T) {
+	mse := parseModelServerError(400, []byte(sglangEffortError))
+	if !strings.HasPrefix(mse.Message, "2 validation errors") || len(mse.Message) <= 200 {
+		t.Fatalf("message not taken whole from the SGLang error: %q", mse.Message)
+	}
+}
+
+func TestAdaptReasoningNormalises(t *testing.T) {
+	sg := []string{"none", "minimal", "low", "medium", "high", "xhigh", "ultra", "max"}
+	for in, exp := range map[string]interface{}{"High": "high", " LOW ": "low", "off": "none", "Disabled": "none", "auto": nil, "default": nil, "": nil} {
+		req := map[string]interface{}{"reasoning_effort": in}
+		adaptReasoning(req, reasoningBackend{chatTemplate: true}, sg)
+		got, set := req["reasoning_effort"]
+		if exp == nil && set {
+			t.Errorf("%q kept as %v, want dropped", in, got)
+		}
+		if exp != nil && got != exp {
+			t.Errorf("%q -> %v, want %v", in, got, exp)
+		}
+	}
+}
+
+// fakeSGLang refuses any reasoning_effort outside its literal list the way
+// SGLang does, and records what it was sent.
+func TestStreamRetriesSGLangValidationError(t *testing.T) {
+	var mu sync.Mutex
+	var seen []interface{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]interface{}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		mu.Lock()
+		e, has := req["reasoning_effort"]
+		if has {
+			seen = append(seen, e)
+		} else {
+			seen = append(seen, "<unset>")
+		}
+		mu.Unlock()
+		if s, ok := e.(string); ok && !containsString([]string{"none", "minimal", "low", "medium", "high", "xhigh", "ultra", "max"}, s) {
+			w.WriteHeader(400)
+			fmt.Fprint(w, sglangEffortError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	model := "test/sglang-effort"
+	s := &InferenceService{modelMappings: map[string]ModelMapping{model: {Endpoint: srv.URL, Container: "x-sglang"}}}
+	req := json.RawMessage(`{"model":"` + model + `","messages":[],"reasoning_effort":"auto"}`)
+	res := s.streamFromDockerModelContext(context.Background(), srv.URL, req, model, "", "", func([]byte, bool) error { return nil })
+	if res.Error != nil {
+		t.Fatalf("stream: %v", res.Error)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 2 || seen[0] != "auto" || seen[1] != "<unset>" {
+		t.Fatalf("sent %v, want [auto <unset>]", seen)
 	}
 }

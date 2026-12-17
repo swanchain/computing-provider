@@ -47,6 +47,16 @@ func parseModelServerError(statusCode int, body []byte) *ModelServerError {
 		return mse
 	}
 
+	// SGLang and vLLM: {"object":"error","message":"...","type":"...","code":400}
+	var flatErr struct {
+		Object  string `json:"object"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(body, &flatErr); err == nil && flatErr.Object == "error" && flatErr.Message != "" {
+		mse.Message = flatErr.Message
+		return mse
+	}
+
 	// Fall back to raw body (truncated)
 	msg := string(body)
 	if len(msg) > 200 {
