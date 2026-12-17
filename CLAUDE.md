@@ -666,7 +666,10 @@ validation error listing the allowed values, read the same way; a value with
 no nearest level (`auto`, `default`, empty) is dropped so the server default
 applies, and `off`/`disabled` mean `none`. A Responses-style object sent as `reasoning_effort`
 (`{"effort":"low","summary":"auto"}`) is unwrapped to its `effort`, or dropped
-when it has none. For backends that render the chat template themselves
+when it has none. Thinking blocks in assistant message content
+(`{"type":"thinking"}`, as Anthropic-format clients send back) are refused by
+SGLang and vLLM; the node moves their text to `reasoning_content` and drops
+redacted ones. For backends that render the chat template themselves
 (llama.cpp, vLLM, SGLang, from models.json), OpenRouter's
 `reasoning: {"enabled": false}` becomes
 `chat_template_kwargs.enable_thinking=false` and `reasoning.effort` becomes

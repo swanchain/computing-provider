@@ -321,3 +321,52 @@ func TestAdaptReasoningObjectEffort(t *testing.T) {
 		t.Error("changed a request for a backend it does not adapt")
 	}
 }
+
+func TestMoveThinkingParts(t *testing.T) {
+	req := map[string]interface{}{"messages": []interface{}{
+		map[string]interface{}{"role": "user", "content": []interface{}{
+			map[string]interface{}{"type": "text", "text": "q"},
+		}},
+		map[string]interface{}{"role": "assistant", "content": []interface{}{
+			map[string]interface{}{"thinking": "first"},
+			map[string]interface{}{"type": "redacted_thinking", "data": "xx"},
+			map[string]interface{}{"type": "thinking", "thinking": "second"},
+			map[string]interface{}{"type": "text", "text": "answer"},
+		}},
+		map[string]interface{}{"role": "assistant", "content": []interface{}{
+			map[string]interface{}{"type": "thinking", "thinking": "only"},
+		}, "tool_calls": []interface{}{}},
+		map[string]interface{}{"role": "assistant", "content": "plain"},
+	}}
+	if !adaptReasoning(req, reasoningBackend{chatTemplate: true}, nil) {
+		t.Fatal("not changed")
+	}
+	msgs := req["messages"].([]interface{})
+	if n := len(msgs[0].(map[string]interface{})["content"].([]interface{})); n != 1 {
+		t.Errorf("user content touched: %d parts", n)
+	}
+	a := msgs[1].(map[string]interface{})
+	if parts := a["content"].([]interface{}); len(parts) != 1 || parts[0].(map[string]interface{})["text"] != "answer" {
+		t.Errorf("assistant content = %v", a["content"])
+	}
+	if a["reasoning_content"] != "first\n\nsecond" {
+		t.Errorf("reasoning_content = %q", a["reasoning_content"])
+	}
+	b := msgs[2].(map[string]interface{})
+	if b["content"] != "" || b["reasoning_content"] != "only" {
+		t.Errorf("thinking-only message = %v", b)
+	}
+	if msgs[3].(map[string]interface{})["content"] != "plain" {
+		t.Error("string content touched")
+	}
+
+	// A backend the node does not render for is left alone.
+	req2 := map[string]interface{}{"messages": []interface{}{
+		map[string]interface{}{"role": "assistant", "content": []interface{}{
+			map[string]interface{}{"type": "thinking", "thinking": "x"},
+		}},
+	}}
+	if adaptReasoning(req2, reasoningBackend{}, nil) {
+		t.Error("changed a request for a backend it does not adapt")
+	}
+}

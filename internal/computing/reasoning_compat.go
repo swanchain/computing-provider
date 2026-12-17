@@ -208,6 +208,9 @@ func adaptReasoning(req map[string]interface{}, b reasoningBackend, supported []
 		}
 		// A number is left alone: SGLang accepts a float effort.
 	}
+	if b.chatTemplate && moveThinkingParts(req) {
+		changed = true
+	}
 	if b.effortNone {
 		if kw, ok := req["chat_template_kwargs"].(map[string]interface{}); ok && kw["enable_thinking"] == false {
 			if _, set := req["reasoning_effort"]; !set {
@@ -264,4 +267,67 @@ func remapRejectedEffort(err error, endpoint, model string, req map[string]inter
 	}
 	reasoningEffortLevels.set(endpoint, model, levels)
 	return adaptReasoning(req, reasoningBackend{}, levels)
+}
+
+// isThinkingPart reports whether a message content part carries the model's
+// earlier reasoning: Anthropic's {"type":"thinking"} and
+// {"type":"redacted_thinking"} blocks, also seen without their type.
+func isThinkingPart(p map[string]interface{}) bool {
+	switch p["type"] {
+	case "thinking", "redacted_thinking", "reasoning":
+		return true
+	case nil:
+		_, t := p["thinking"]
+		_, r := p["redacted_thinking"]
+		return t || r
+	}
+	return false
+}
+
+// moveThinkingParts takes thinking blocks out of assistant message content,
+// which SGLang and vLLM refuse with a 400 (they accept only text there). The
+// visible reasoning goes to reasoning_content, which those servers accept and
+// the chat template may render, unless the message already has one; redacted
+// blocks carry nothing readable and are dropped. Reports whether it changed
+// anything.
+func moveThinkingParts(req map[string]interface{}) bool {
+	msgs, _ := req["messages"].([]interface{})
+	changed := false
+	for _, mi := range msgs {
+		m, ok := mi.(map[string]interface{})
+		if !ok || m["role"] != "assistant" {
+			continue
+		}
+		parts, ok := m["content"].([]interface{})
+		if !ok {
+			continue
+		}
+		var kept []interface{}
+		var thoughts []string
+		for _, pi := range parts {
+			p, ok := pi.(map[string]interface{})
+			if !ok || !isThinkingPart(p) {
+				kept = append(kept, pi)
+				continue
+			}
+			if t, ok := p["thinking"].(string); ok && t != "" {
+				thoughts = append(thoughts, t)
+			} else if t, ok := p["text"].(string); ok && t != "" && p["type"] == "reasoning" {
+				thoughts = append(thoughts, t)
+			}
+		}
+		if len(kept) == len(parts) {
+			continue
+		}
+		changed = true
+		if len(kept) == 0 {
+			m["content"] = ""
+		} else {
+			m["content"] = kept
+		}
+		if _, set := m["reasoning_content"]; !set && len(thoughts) > 0 {
+			m["reasoning_content"] = strings.Join(thoughts, "\n\n")
+		}
+	}
+	return changed
 }
