@@ -661,7 +661,10 @@ whole connection.
 with a 400 that names the levels it does. The node retries once with the
 nearest level (minimal→low, medium→high, max→xhigh for low/high/xhigh) and
 remembers the levels per endpoint and model, so later requests are mapped
-before they are sent. For backends that render the chat template themselves
+before they are sent. SGLang and vLLM refuse such a level with a pydantic
+validation error listing the allowed values, read the same way; a value with
+no nearest level (`auto`, `default`, empty) is dropped so the server default
+applies, and `off`/`disabled` mean `none`. For backends that render the chat template themselves
 (llama.cpp, vLLM, SGLang, from models.json), OpenRouter's
 `reasoning: {"enabled": false}` becomes
 `chat_template_kwargs.enable_thinking=false` and `reasoning.effort` becomes

@@ -15,6 +15,10 @@ import (
 //     supported levels: low, high, xhigh"). The node learns the levels from
 //     that answer, retries once with the nearest one, and maps every later
 //     request for the same backend and model before sending it.
+//     SGLang and vLLM refuse such a level with a validation error listing
+//     the allowed values, which is read the same way. A level with no
+//     nearest one ("auto", "default", "") is dropped so the server default
+//     applies; "off" and "disabled" mean "none".
 //   - reasoning: {"enabled": false} (OpenRouter's spelling) is ignored by
 //     llama.cpp, vLLM and SGLang, so the model thinks at length anyway. For
 //     those backends it becomes chat_template_kwargs.enable_thinking=false,
@@ -41,8 +45,8 @@ func effortRank(level string) int {
 
 // nearestEffort picks the supported level closest to want: the lowest
 // supported level at or above it, else the highest supported level. So with
-// low/high/xhigh, minimal→low, medium→high and max→xhigh. An unranked level
-// maps to "high" when offered, the usual default.
+// low/high/xhigh, minimal→low, medium→high and max→xhigh. A level outside
+// effortOrder ("auto", "default") has no nearest one.
 func nearestEffort(want string, supported []string) (string, bool) {
 	if len(supported) == 0 {
 		return "", false
@@ -54,11 +58,6 @@ func nearestEffort(want string, supported []string) (string, bool) {
 	}
 	r := effortRank(want)
 	if r < 0 {
-		for _, s := range supported {
-			if s == "high" {
-				return s, true
-			}
-		}
 		return "", false
 	}
 	best, bestRank := "", -1
@@ -86,6 +85,11 @@ func nearestEffort(want string, supported []string) (string, bool) {
 
 var unsupportedEffortRe = regexp.MustCompile(`reasoning_effort "([^"]*)" is not supported by the chat template, supported levels: ([A-Za-z0-9_, ]+)`)
 
+// literalEffortRe matches the request validation error of OpenAI-compatible
+// Python servers (SGLang, vLLM): a pydantic literal_error located at
+// ('body', 'reasoning_effort', "literal['none','minimal',...]").
+var literalEffortRe = regexp.MustCompile(`'reasoning_effort',\s*\\*"literal\[([^\]]*)\]`)
+
 // unsupportedEffortLevels reads the levels a backend offered out of its
 // rejection of a reasoning_effort, or nil when err is not that rejection.
 func unsupportedEffortLevels(err error) []string {
@@ -93,16 +97,20 @@ func unsupportedEffortLevels(err error) []string {
 	if !errors.As(err, &mse) || mse.StatusCode != 400 {
 		return nil
 	}
-	m := unsupportedEffortRe.FindStringSubmatch(mse.Message)
-	if m == nil {
-		m = unsupportedEffortRe.FindStringSubmatch(string(mse.Body))
-	}
-	if m == nil {
-		return nil
+	var list string
+	for _, text := range []string{mse.Message, string(mse.Body)} {
+		if m := unsupportedEffortRe.FindStringSubmatch(text); m != nil {
+			list = m[2]
+			break
+		}
+		if m := literalEffortRe.FindStringSubmatch(text); m != nil {
+			list = m[1]
+			break
+		}
 	}
 	var levels []string
-	for _, l := range strings.Split(m[2], ",") {
-		if l = strings.TrimSpace(l); l != "" {
+	for _, l := range strings.Split(list, ",") {
+		if l = strings.Trim(strings.TrimSpace(l), `'"\`); l != "" {
 			levels = append(levels, l)
 		}
 	}
@@ -188,20 +196,37 @@ func adaptReasoning(req map[string]interface{}, b reasoningBackend, supported []
 			}
 		}
 	}
-	if want, ok := req["reasoning_effort"].(string); ok && want != "" && len(supported) > 0 {
-		switch {
-		case want == "none" && b.effortNone:
-			// Accepted although the backend's list of levels leaves it out.
-		case want == "none":
-			if !containsString(supported, "none") {
-				// No level means "off"; mapping to the lowest would turn
-				// thinking on. Leave the choice to the template's default.
-				delete(req, "reasoning_effort")
+	if want, ok := req["reasoning_effort"].(string); ok && len(supported) > 0 {
+		// Spellings no backend lists: case, and "off" for thinking disabled.
+		norm := strings.ToLower(strings.TrimSpace(want))
+		switch norm {
+		case "off", "disabled", "disable", "false":
+			norm = "none"
+		}
+		set := func(v string) {
+			if v != want {
+				req["reasoning_effort"] = v
 				changed = true
 			}
+		}
+		switch {
+		case norm == "none" && (b.effortNone || containsString(supported, "none")):
+			// llama.cpp accepts "none" although its list of levels leaves it out.
+			set("none")
+		case norm == "none":
+			// No level means "off"; mapping to the lowest would turn
+			// thinking on. Leave the choice to the template's default.
+			delete(req, "reasoning_effort")
+			changed = true
+		case containsString(supported, norm):
+			set(norm)
 		default:
-			if got, ok := nearestEffort(want, supported); ok && got != want {
-				req["reasoning_effort"] = got
+			if got, ok := nearestEffort(norm, supported); ok {
+				set(got)
+			} else {
+				// "auto", "default", "": no level to map to, so the server's
+				// own default applies rather than a 400.
+				delete(req, "reasoning_effort")
 				changed = true
 			}
 		}
