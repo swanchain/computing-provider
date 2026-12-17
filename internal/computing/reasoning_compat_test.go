@@ -276,3 +276,48 @@ func TestStreamRetriesSGLangValidationError(t *testing.T) {
 		t.Fatalf("sent %v, want [auto <unset>]", seen)
 	}
 }
+
+func TestAdaptReasoningObjectEffort(t *testing.T) {
+	sg := []string{"none", "minimal", "low", "medium", "high", "xhigh", "ultra", "max"}
+	sglang := reasoningBackend{chatTemplate: true}
+	cases := []struct {
+		in   interface{}
+		want interface{} // nil: field removed
+	}{
+		{map[string]interface{}{"effort": "low", "summary": "auto"}, "low"},
+		{map[string]interface{}{"effort": "None"}, "none"},
+		{map[string]interface{}{"summary": "auto"}, nil},
+		{map[string]interface{}{"enabled": false}, "none"},
+		{true, nil},
+	}
+	for _, c := range cases {
+		req := map[string]interface{}{"reasoning_effort": c.in}
+		if !adaptReasoning(req, sglang, sg) {
+			t.Errorf("%v: not changed", c.in)
+		}
+		got, present := req["reasoning_effort"]
+		if c.want == nil {
+			if present {
+				t.Errorf("%v: got %v, want removed", c.in, got)
+			}
+		} else if got != c.want {
+			t.Errorf("%v: got %v, want %v", c.in, got, c.want)
+		}
+	}
+	// SGLang also accepts a float effort, so a number is passed through.
+	req0 := map[string]interface{}{"reasoning_effort": 0.5}
+	if adaptReasoning(req0, sglang, nil) || req0["reasoning_effort"] != 0.5 {
+		t.Errorf("number changed: %v", req0["reasoning_effort"])
+	}
+	// Without known levels the object is still unwrapped.
+	req := map[string]interface{}{"reasoning_effort": map[string]interface{}{"effort": "high"}}
+	adaptReasoning(req, sglang, nil)
+	if req["reasoning_effort"] != "high" {
+		t.Errorf("unwrapped without levels: got %v", req["reasoning_effort"])
+	}
+	// A backend whose template the node does not render for is left alone.
+	req = map[string]interface{}{"reasoning_effort": map[string]interface{}{"effort": "high"}}
+	if adaptReasoning(req, reasoningBackend{}, nil) {
+		t.Error("changed a request for a backend it does not adapt")
+	}
+}

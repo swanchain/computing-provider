@@ -188,6 +188,26 @@ func adaptReasoning(req map[string]interface{}, b reasoningBackend, supported []
 			}
 		}
 	}
+	if b.chatTemplate {
+		// Some clients put a Responses-API reasoning object in
+		// reasoning_effort ({"effort":"low","summary":"auto"}). Every
+		// OpenAI-compatible server wants a string there and answers 400.
+		switch v := req["reasoning_effort"].(type) {
+		case map[string]interface{}:
+			if e, ok := v["effort"].(string); ok {
+				req["reasoning_effort"] = e
+			} else if enabled, ok := v["enabled"].(bool); ok && !enabled {
+				req["reasoning_effort"] = "none"
+			} else {
+				delete(req, "reasoning_effort")
+			}
+			changed = true
+		case bool:
+			delete(req, "reasoning_effort")
+			changed = true
+		}
+		// A number is left alone: SGLang accepts a float effort.
+	}
 	if b.effortNone {
 		if kw, ok := req["chat_template_kwargs"].(map[string]interface{}); ok && kw["enable_thinking"] == false {
 			if _, set := req["reasoning_effort"]; !set {
