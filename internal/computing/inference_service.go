@@ -1559,8 +1559,20 @@ func (s *InferenceService) streamFromDockerModelOnce(ctx context.Context, endpoi
 		witness := &generationWitness{read: func() (backendActivity, bool) {
 			return readBackendActivity(ctx, endpoint, apiKey)
 		}}
-		stopKeepalive := keepaliveWhileIdle(ctx, streamIdleKeepaliveAfter, &lastData, witness.working, witness.reset, streamKeepaliveFrom(ctx))
-		defer stopKeepalive()
+		// Counted so that the log can say afterwards that a stream was held
+		// open on the engine's evidence, which nothing else records.
+		var vouched atomic.Int32
+		keepalive := streamKeepaliveFrom(ctx)
+		stopKeepalive := keepaliveWhileIdle(ctx, streamIdleKeepaliveAfter, &lastData, witness.working, witness.reset, func() {
+			vouched.Add(1)
+			keepalive()
+		})
+		defer func() {
+			stopKeepalive()
+			if n := vouched.Load(); n > 0 {
+				logs.GetLogger().Infof("Stream for model %s was silent while its engine was generating: %d keepalive(s) raised", modelID, n)
+			}
+		}()
 	}
 
 	// Parse SSE stream and forward chunks

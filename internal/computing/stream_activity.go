@@ -16,11 +16,17 @@ import (
 // unlike the engines' token counters, which SGLang advances only when a
 // request ends.
 //
+// llama.cpp (started with --metrics) has no held-token gauge; its count of
+// decode calls advances with every batch it prefills or generates, which says
+// the same thing.
+//
 // vLLM is absent on purpose: it sends its own SSE keep-alive comments, which
-// are already passed on. An engine not listed here cannot be vouched for, and
-// its silent streams are left to the hub's inactivity limit as before.
+// are already passed on. Ollama has no metrics endpoint. An engine not listed
+// here cannot be vouched for, and its silent streams are left to the hub's
+// inactivity limit as before.
 var activityMetrics = []struct{ running, tokens string }{
 	{running: "sglang:num_running_reqs", tokens: "sglang:num_used_tokens"},
+	{running: "llamacpp:requests_processing", tokens: "llamacpp:n_decode_total"},
 }
 
 // backendActivity is one reading of an engine's activity gauges.

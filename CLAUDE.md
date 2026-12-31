@@ -645,7 +645,8 @@ nothing at all, for longer than the hub's inactivity window. Once the backend
 has answered and no line has arrived for 5 s, the node reads the engine's
 `/metrics` every 5 s and sends the keepalive itself, but only while they show
 the engine generating: at least one running request, and a held-token count
-(`sglang:num_used_tokens`) that moved since the previous reading. An open
+(`sglang:num_used_tokens`; for llama.cpp its decode-call count,
+`llamacpp:n_decode_total`) that moved since the previous reading. An open
 connection alone earns nothing, and neither does an engine whose metrics the
 node cannot read; both are left to the hub's inactivity limit. The gauges are
 the engine's, not one request's, so on an engine serving several streams work
