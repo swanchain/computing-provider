@@ -1832,13 +1832,25 @@ func (c *InferenceClient) handleStreamingInference(ctx context.Context, requestI
 	// reasoning, an upstream proxy sends SSE comments rather than chunks; the
 	// hub sees none of those, so they are passed on as keepalives, or the hub
 	// would cancel a stream that is still being worked on.
+	// A backend that has answered and then sends nothing at all, as one does
+	// while it buffers a tool call, is covered by a timer that checks the
+	// engine is generating. The keepalive is therefore called from two
+	// goroutines.
+	var keepaliveMu sync.Mutex
 	var lastKeepalive time.Time
 	ctx = withStreamKeepalive(ctx, func() {
-		if !c.hubStreamKeepalive.Load() || time.Since(lastKeepalive) < streamKeepaliveInterval {
+		if !c.hubStreamKeepalive.Load() {
 			return
 		}
-		lastKeepalive = time.Now()
-		c.sendStreamKeepalive(requestID)
+		keepaliveMu.Lock()
+		due := time.Since(lastKeepalive) >= streamKeepaliveInterval
+		if due {
+			lastKeepalive = time.Now()
+		}
+		keepaliveMu.Unlock()
+		if due {
+			c.sendStreamKeepalive(requestID)
+		}
 	})
 	result := c.streamingInferenceHandler(ctx, requestID, payload, sendChunk)
 
