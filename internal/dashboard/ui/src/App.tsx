@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useMemo } from 'react';
+import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import {
   Activity,
   KeyRound,
@@ -185,12 +185,37 @@ function App() {
     setAuthenticated(false);
   };
 
-  const closeAuthDialog = useCallback(() => setShowAuthDialog(false), []);
+  // Changes refused for want of the token wait here while the unlock dialog
+  // is open: true once a token is accepted (the change is sent again), false
+  // if the dialog is closed.
+  const unlockWaiters = useRef<Array<(unlocked: boolean) => void>>([]);
+  const [unlockForChange, setUnlockForChange] = useState(false);
+  const settleUnlock = useCallback((unlocked: boolean) => {
+    const waiters = unlockWaiters.current;
+    unlockWaiters.current = [];
+    waiters.forEach((resolve) => resolve(unlocked));
+  }, []);
+  useEffect(() => api.onUnlockRequired(() => new Promise<boolean>((resolve) => {
+    unlockWaiters.current.push(resolve);
+    // The token this tab held, if any, was refused.
+    api.clearAccessToken();
+    setAuthenticated(false);
+    setUnlockForChange(true);
+    setShowAuthDialog(true);
+  })), []);
+
+  const closeAuthDialog = useCallback(() => {
+    setShowAuthDialog(false);
+    setUnlockForChange(false);
+    settleUnlock(false);
+  }, [settleUnlock]);
   const closeModelDetail = useCallback(() => { setSelectedModelId(null); setSelectedModelMachine(null); }, []);
   const handleAuthenticated = useCallback(() => {
     setAuthenticated(true);
     setShowAuthDialog(false);
-  }, []);
+    setUnlockForChange(false);
+    settleUnlock(true);
+  }, [settleUnlock]);
 
   const dx = peerOn ? {
     metrics: peerMetrics.data, metricsLoading: peerMetrics.loading, metricsError: peerMetrics.error,
@@ -499,6 +524,7 @@ function App() {
 
       <AuthDialog
         open={showAuthDialog}
+        forChange={unlockForChange}
         onClose={closeAuthDialog}
         onAuthenticated={handleAuthenticated}
       />
