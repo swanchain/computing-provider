@@ -304,6 +304,16 @@ sglang:generation_tokens_total{model_name="m"} 120056.0
 	if !ok || a.Running != 3 || a.Tokens != 1236 {
 		t.Errorf("got %+v ok=%v, want Running 3, Tokens 1236", a, ok)
 	}
+	llama := `# HELP llamacpp:n_decode_total Total number of llama_decode() calls
+# TYPE llamacpp:n_decode_total counter
+llamacpp:n_decode_total 5123
+llamacpp:requests_processing 1
+llamacpp:tokens_predicted_total 900
+`
+	a, ok = parseBackendActivity(strings.NewReader(llama))
+	if !ok || a.Running != 1 || a.Tokens != 5123 {
+		t.Errorf("llama.cpp: got %+v ok=%v, want Running 1, Tokens 5123", a, ok)
+	}
 	if _, ok := parseBackendActivity(strings.NewReader("vllm:num_requests_running 1.0\n")); ok {
 		t.Error("an engine with none of the known gauges must not be readable")
 	}
