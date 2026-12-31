@@ -623,7 +623,7 @@ Provider communicates with Swan Inference using typed JSON messages:
 | `register` | → Server | Register with model list and auth token |
 | `inference` | ← Server | Incoming inference request |
 | `stream_chunk` / `stream_end` | → Server | Streaming response |
-| `stream_keepalive` | → Server | Stream still being worked on: the backend sent an SSE comment (`: keep-alive`) instead of a chunk. At most one per 5 s per stream, and only to a hub whose register `ack` carries `stream_keepalive: true` |
+| `stream_keepalive` | → Server | Stream still being worked on: the backend sent an SSE comment (`: keep-alive`) instead of a chunk, or has answered and then sent nothing for 5 s while its engine's metrics show it generating. At most one per 5 s per stream, and only to a hub whose register `ack` carries `stream_keepalive: true` |
 | `warmup` | ← Server | Pre-load model (sends `max_tokens: 1` request) |
 | `heartbeat` | → Server | Liveness with metrics |
 | `notice` | ← Server | Operational notice, forwarded to the operator's configured `[Alerts]` transports |
@@ -637,6 +637,20 @@ without `stream_keepalive` the hub saw a silent stream and cancelled it as
 extends only the hub's inactivity window after the first chunk; it does not
 count as a first token. It is sent only when the hub's register ack says it
 accepts one, so an older hub never sees the unknown type.
+
+A local engine can be silent without sending comments. SGLang's tool-call
+parser for some models buffers a whole call and emits it as one chunk, so
+while the model writes a large file into a tool argument the stream carries
+nothing at all, for longer than the hub's inactivity window. Once the backend
+has answered and no line has arrived for 5 s, the node reads the engine's
+`/metrics` every 5 s and sends the keepalive itself, but only while they show
+the engine generating: at least one running request, and a held-token count
+(`sglang:num_used_tokens`) that moved since the previous reading. An open
+connection alone earns nothing, and neither does an engine whose metrics the
+node cannot read; both are left to the hub's inactivity limit. The gauges are
+the engine's, not one request's, so on an engine serving several streams work
+on another request counts too. The node's own idle limit (`streamIdleTimeout`,
+2 minutes) still ends a stream that stays silent.
 
 **Request kinds.** One `inference` message carries chat, image, embedding and
 transcription requests alike. A hub that says which sets `operation` to the

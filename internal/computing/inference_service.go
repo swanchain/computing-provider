@@ -1550,6 +1550,19 @@ func (s *InferenceService) streamFromDockerModelOnce(ctx context.Context, endpoi
 		return result
 	}
 
+	// The backend has answered. From here the node vouches for a silent
+	// stream, but only while the engine's own gauges show it generating: see
+	// keepaliveWhileIdle and generationWitness.
+	var lastData atomic.Int64
+	lastData.Store(time.Now().UnixNano())
+	if hasStreamKeepalive(ctx) {
+		witness := &generationWitness{read: func() (backendActivity, bool) {
+			return readBackendActivity(ctx, endpoint, apiKey)
+		}}
+		stopKeepalive := keepaliveWhileIdle(ctx, streamIdleKeepaliveAfter, &lastData, witness.working, witness.reset, streamKeepaliveFrom(ctx))
+		defer stopKeepalive()
+	}
+
 	// Parse SSE stream and forward chunks
 	reader := bufio.NewReader(resp.Body)
 	for {
@@ -1565,6 +1578,7 @@ func (s *InferenceService) streamFromDockerModelOnce(ctx context.Context, endpoi
 			return result
 		}
 		watchdog.Reset(streamIdleTimeout)
+		lastData.Store(time.Now().UnixNano())
 
 		line = strings.TrimSpace(line)
 		if line == "" {
