@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/swanchain/computing-provider-v2/build"
+	"github.com/swanchain/computing-provider-v2/internal/keyproof"
 )
 
 // ValidateEVMAddress validates an EVM wallet address format
@@ -254,8 +255,10 @@ func (c *AuthClient) CreateProviderKey(userToken, keyName string) (*CreateProvid
 // doRequest performs an HTTP request
 func (c *AuthClient) doRequest(method, path string, token *string, body interface{}, result interface{}) error {
 	var bodyReader io.Reader
+	var jsonBody []byte
 	if body != nil {
-		jsonBody, err := json.Marshal(body)
+		var err error
+		jsonBody, err = json.Marshal(body)
 		if err != nil {
 			return fmt.Errorf("failed to marshal request: %w", err)
 		}
@@ -269,7 +272,7 @@ func (c *AuthClient) doRequest(method, path string, token *string, body interfac
 
 	req.Header.Set("Content-Type", "application/json")
 	if token != nil {
-		req.Header.Set("Authorization", "Bearer "+*token)
+		authorize(req, *token, jsonBody)
 	}
 
 	resp, err := c.httpClient.Do(req)
@@ -310,8 +313,10 @@ func (c *AuthClient) doRequest(method, path string, token *string, body interfac
 // doRequestWithBearerToken performs an HTTP request with Bearer token auth
 func (c *AuthClient) doRequestWithBearerToken(method, path, token string, body interface{}, result interface{}) error {
 	var bodyReader io.Reader
+	var jsonBody []byte
 	if body != nil {
-		jsonBody, err := json.Marshal(body)
+		var err error
+		jsonBody, err = json.Marshal(body)
 		if err != nil {
 			return fmt.Errorf("failed to marshal request: %w", err)
 		}
@@ -324,7 +329,7 @@ func (c *AuthClient) doRequestWithBearerToken(method, path, token string, body i
 	}
 
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+token)
+	authorize(req, token, jsonBody)
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
@@ -359,4 +364,16 @@ func (c *AuthClient) doRequestWithBearerToken(method, path, token string, body i
 	}
 
 	return nil
+}
+
+// authorize sets the Authorization header. An account session token is a
+// bearer token. A provider API key is proved instead of sent, unless the
+// operator chose otherwise (INFERENCE_KEY_AUTH_MODE=send); setup runs before
+// a config file exists, so the environment is the only switch here.
+func authorize(req *http.Request, token string, body []byte) {
+	if keyproof.IsProviderKey(token) {
+		keyproof.Sign(req, keyproof.ResolveMode(""), token, body)
+		return
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
 }

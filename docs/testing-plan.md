@@ -108,7 +108,7 @@ This document provides a comprehensive, section-by-section checklist for manuall
 - [ ] `[API].NodeName` is used in registration
 - [ ] `[Inference].Enable = true` enables inference mode
 - [ ] `[Inference].WebSocketURL` sets WS connection target
-- [ ] `[Inference].ApiKey` is sent in registration
+- [ ] `[Inference].ApiKey` is proved in registration (`key_id` + `key_proof`), and the key itself is not sent unless `KeyAuthMode = "send"`
 - [ ] `[Inference].Models` array lists models to register
 
 ### Environment Overrides

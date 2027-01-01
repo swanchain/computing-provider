@@ -24,6 +24,7 @@ import (
 	"github.com/mitchellh/go-homedir"
 	"github.com/swanchain/computing-provider-v2/build"
 	"github.com/swanchain/computing-provider-v2/conf"
+	"github.com/swanchain/computing-provider-v2/internal/keyproof"
 	"github.com/swanchain/computing-provider-v2/internal/models"
 )
 
@@ -32,6 +33,7 @@ type MessageType string
 
 const (
 	MsgTypeRegister          MessageType = "register"
+	MsgTypeAuthChallenge     MessageType = "auth_challenge" // Ask for / receive a challenge to prove the API key against
 	MsgTypeInference         MessageType = "inference"
 	MsgTypeVerify            MessageType = "verify"
 	MsgTypeHeartbeat         MessageType = "heartbeat"
@@ -95,6 +97,12 @@ type ModelInfo struct {
 	ContextSource string `json:"context_source,omitempty"`
 }
 
+// AuthChallengePayload is Swan Inference's answer to an auth_challenge request.
+type AuthChallengePayload struct {
+	Nonce     string `json:"nonce"`
+	ExpiresIn int    `json:"expires_in"`
+}
+
 // VerifyResponsePayload is returned after processing a verification challenge
 type VerifyResponsePayload struct {
 	ChallengeID string          `json:"challenge_id"`
@@ -105,12 +113,16 @@ type VerifyResponsePayload struct {
 
 // RegisterPayload is sent by provider on connection
 type RegisterPayload struct {
-	NodeID      string      `json:"node_id"`               // Local node ID (not the DB provider ID)
-	ProviderID  string      `json:"provider_id,omitempty"` // Deprecated: use NodeID
-	NodeName    string      `json:"node_name,omitempty"`   // Human-readable provider name from config
-	WorkerAddr  string      `json:"worker_addr"`
-	OwnerAddr   string      `json:"owner_addr"`
-	Token       string      `json:"token,omitempty"` // API key for authentication (sk-prov-*)
+	NodeID     string `json:"node_id"`               // Local node ID (not the DB provider ID)
+	ProviderID string `json:"provider_id,omitempty"` // Deprecated: use NodeID
+	NodeName   string `json:"node_name,omitempty"`   // Human-readable provider name from config
+	WorkerAddr string `json:"worker_addr"`
+	OwnerAddr  string `json:"owner_addr"`
+	Token      string `json:"token,omitempty"` // API key for authentication (sk-prov-*)
+	// The API key proved instead of sent: the key's public id and a proof
+	// bound to this connection's challenge and this node id. Token is empty.
+	KeyID       string      `json:"key_id,omitempty"`
+	KeyProof    string      `json:"key_proof,omitempty"`
 	Signature   string      `json:"signature,omitempty"`
 	Models      []string    `json:"models"`
 	ModelHashes []ModelInfo `json:"model_hashes,omitempty"` // DEPRECATED: superseded by ModelDeclarations
@@ -345,7 +357,9 @@ type InferenceClient struct {
 	nodeID                    string // Local node ID (not the DB provider ID which is resolved via API key)
 	workerAddr                string
 	ownerAddr                 string
-	apiKey                    string // Provider API key for authentication (sk-prov-*)
+	apiKey                    string      // Provider API key for authentication (sk-prov-*)
+	keyAuthMode               string      // keyproof.ModeProof (default) or keyproof.ModeSend
+	authChallenge             chan string // challenge from Swan Inference for the register in progress
 	models                    []string
 	wsURL                     string
 	serviceURL                string // HTTP API URL for status checks
@@ -447,18 +461,20 @@ func NewInferenceClient(nodeID, workerAddr, ownerAddr string) *InferenceClient {
 	}
 
 	return &InferenceClient{
-		nodeID:       nodeID,
-		workerAddr:   workerAddr,
-		ownerAddr:    ownerAddr,
-		apiKey:       apiKey,
-		models:       config.Inference.Models,
-		wsURL:        wsURL,
-		serviceURL:   serviceURL,
-		send:         make(chan []byte, 256),
-		stopCh:       make(chan struct{}),
-		pumpDone:     make(chan struct{}),
-		metrics:      NewInferenceMetrics(),
-		gpuCollector: NewGPUMetricsCollector(),
+		nodeID:        nodeID,
+		workerAddr:    workerAddr,
+		ownerAddr:     ownerAddr,
+		apiKey:        apiKey,
+		keyAuthMode:   keyproof.ResolveMode(config.Inference.KeyAuthMode),
+		authChallenge: make(chan string, 1),
+		models:        config.Inference.Models,
+		wsURL:         wsURL,
+		serviceURL:    serviceURL,
+		send:          make(chan []byte, 256),
+		stopCh:        make(chan struct{}),
+		pumpDone:      make(chan struct{}),
+		metrics:       NewInferenceMetrics(),
+		gpuCollector:  NewGPUMetricsCollector(),
 	}
 }
 
@@ -634,7 +650,7 @@ func (c *InferenceClient) checkProviderStatus() (*ProviderStatusResponse, error)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create status request: %w", err)
 	}
-	req.Header.Set("Authorization", "Bearer "+c.apiKey)
+	keyproof.Sign(req, c.authMode(), c.apiKey, nil)
 
 	resp, err := client.Do(req)
 	if err != nil {
@@ -1232,6 +1248,74 @@ func probeEndpointEngine(client *http.Client, endpoint string) string {
 	return "unknown"
 }
 
+// authChallengeTimeout is how long register waits for a challenge.
+var authChallengeTimeout = 10 * time.Second
+
+func (c *InferenceClient) authMode() string {
+	if c.keyAuthMode == "" {
+		return keyproof.ModeProof
+	}
+	return c.keyAuthMode
+}
+
+// requestAuthChallenge asks Swan Inference for a challenge on this connection
+// and waits for it. There is deliberately no fallback to sending the key when
+// none arrives: whoever can drop one message on the path could otherwise make
+// the node hand the key over. The registration fails and the reconnect loop
+// tries again; an operator who must talk to a service without proof support
+// sets KeyAuthMode = "send" explicitly.
+func (c *InferenceClient) requestAuthChallenge() (string, error) {
+	// A challenge left over from an earlier connection is not for this one.
+	select {
+	case <-c.authChallenge:
+	default:
+	}
+
+	msgBytes, err := json.Marshal(Message{Type: MsgTypeAuthChallenge, RequestID: uuid.New().String()})
+	if err != nil {
+		return "", fmt.Errorf("failed to marshal challenge request: %w", err)
+	}
+	select {
+	case c.send <- msgBytes:
+	case <-time.After(authChallengeTimeout):
+		return "", fmt.Errorf("send buffer full: challenge request timed out")
+	case <-c.stopCh:
+		return "", fmt.Errorf("client stopped")
+	}
+
+	select {
+	case nonce := <-c.authChallenge:
+		if nonce == "" {
+			return "", fmt.Errorf("Swan Inference sent an empty challenge")
+		}
+		return nonce, nil
+	case <-time.After(authChallengeTimeout):
+		return "", fmt.Errorf("no challenge from Swan Inference within %s; not registering, because the API key is never sent in proof mode (set [Inference] KeyAuthMode = \"send\" only if this service does not support key proofs)", authChallengeTimeout)
+	case <-c.stopCh:
+		return "", fmt.Errorf("client stopped")
+	}
+}
+
+// applyKeyAuth puts the node's credentials into a register payload. By
+// default the API key is proved against a challenge from Swan Inference and
+// is not part of the register message at all.
+func (c *InferenceClient) applyKeyAuth(payload *RegisterPayload) error {
+	if c.apiKey == "" {
+		return nil
+	}
+	if c.authMode() == keyproof.ModeSend {
+		payload.Token = c.apiKey
+		return nil
+	}
+	nonce, err := c.requestAuthChallenge()
+	if err != nil {
+		return err
+	}
+	payload.KeyID = keyproof.KeyID(c.apiKey)
+	payload.KeyProof = keyproof.Seal(c.apiKey, keyproof.RegisterContext(nonce, payload.NodeID))
+	return nil
+}
+
 func (c *InferenceClient) register() error {
 	c.hubStreamKeepalive.Store(false)
 	// Detect GPU hardware and cache it for heartbeat messages
@@ -1252,7 +1336,6 @@ func (c *InferenceClient) register() error {
 		NodeName:          conf.GetConfig().API.NodeName,
 		WorkerAddr:        c.workerAddr,
 		OwnerAddr:         c.ownerAddr,
-		Token:             c.apiKey, // API key for authentication (provider ID resolved from this)
 		Models:            c.models,
 		ModelHashes:       modelHashes,
 		ModelDeclarations: c.buildModelDeclarations(),
@@ -1260,6 +1343,10 @@ func (c *InferenceClient) register() error {
 		Hardware:          hardware,
 		CPVersion:         build.BuildVersion,
 		Commit:            build.CurrentCommit,
+	}
+
+	if err := c.applyKeyAuth(&payload); err != nil {
+		return err
 	}
 
 	payloadBytes, err := json.Marshal(payload)
@@ -1288,11 +1375,11 @@ func (c *InferenceClient) register() error {
 	}
 
 	if len(c.apiKey) > 0 {
-		displayLen := 15
-		if len(c.apiKey) < 15 {
-			displayLen = len(c.apiKey)
+		how := "API key proved, not sent"
+		if payload.Token != "" {
+			how = "API key sent (KeyAuthMode = \"send\")"
 		}
-		logs.GetLogger().Infof("Sent registration for provider %s (owner: %s) with models: %v and token: %s...", c.nodeID, c.ownerAddr, c.models, c.apiKey[:displayLen])
+		logs.GetLogger().Infof("Sent registration for provider %s (owner: %s) with models: %v; %s", c.nodeID, c.ownerAddr, c.models, how)
 	} else {
 		logs.GetLogger().Warnf("Sent registration for provider %s (owner: %s) with models: %v - NO TOKEN SET!", c.nodeID, c.ownerAddr, c.models)
 	}
@@ -1588,6 +1675,22 @@ func (c *InferenceClient) collectMetrics() map[string]float64 {
 
 func (c *InferenceClient) handleMessage(msg Message) {
 	switch msg.Type {
+	case MsgTypeAuthChallenge:
+		var payload AuthChallengePayload
+		if err := json.Unmarshal(msg.Payload, &payload); err != nil {
+			logs.GetLogger().Errorf("Failed to parse auth challenge: %v", err)
+			return
+		}
+		// Keep only the newest: a register waits for at most one.
+		select {
+		case <-c.authChallenge:
+		default:
+		}
+		select {
+		case c.authChallenge <- payload.Nonce:
+		default:
+		}
+
 	case MsgTypeAck:
 		var payload AckPayload
 		if err := json.Unmarshal(msg.Payload, &payload); err != nil {

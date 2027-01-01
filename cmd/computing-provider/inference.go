@@ -19,6 +19,7 @@ import (
 	"github.com/swanchain/computing-provider-v2/build"
 	"github.com/swanchain/computing-provider-v2/conf"
 	"github.com/swanchain/computing-provider-v2/internal/computing"
+	"github.com/swanchain/computing-provider-v2/internal/keyproof"
 	"github.com/swanchain/computing-provider-v2/internal/market"
 	"github.com/swanchain/computing-provider-v2/internal/modelmem"
 	"github.com/swanchain/computing-provider-v2/internal/setup"
@@ -77,7 +78,7 @@ func fetchProviderAddresses(serviceURL, apiKey string) (*ProviderAddresses, erro
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+apiKey)
+	signProviderRequest(req, apiKey, nil)
 
 	client := &http.Client{Timeout: 15 * time.Second}
 	resp, err := client.Do(req)
@@ -171,6 +172,16 @@ func getServiceURL(cfg *conf.ComputeNode) string {
 }
 
 // getAPIKey retrieves the API key from config or environment
+// signProviderRequest authorizes a request to Swan Inference with the
+// provider key: by proof unless the operator configured the key to be sent.
+func signProviderRequest(req *http.Request, apiKey string, body []byte) {
+	configured := ""
+	if cfg := conf.GetConfig(); cfg != nil {
+		configured = cfg.Inference.KeyAuthMode
+	}
+	keyproof.Sign(req, keyproof.ResolveMode(configured), apiKey, body)
+}
+
 func getAPIKey(cfg *conf.ComputeNode) string {
 	apiKey := cfg.Inference.ApiKey
 	if apiKey == "" {
@@ -433,7 +444,7 @@ var inferenceRequestApprovalCmd = &cli.Command{
 		if err != nil {
 			return fmt.Errorf("failed to create request: %v", err)
 		}
-		req.Header.Set("Authorization", "Bearer "+apiKey)
+		signProviderRequest(req, apiKey, reqBody)
 		req.Header.Set("Content-Type", "application/json")
 
 		resp, err := client.Do(req)
@@ -605,7 +616,7 @@ var inferenceStatusCmd = &cli.Command{
 		if err != nil {
 			return fmt.Errorf("failed to create request: %v", err)
 		}
-		req.Header.Set("Authorization", "Bearer "+apiKey)
+		signProviderRequest(req, apiKey, nil)
 
 		resp, err := client.Do(req)
 		if err != nil {
@@ -758,7 +769,7 @@ var inferenceDepositCmd = &cli.Command{
 		if err != nil {
 			return fmt.Errorf("failed to create request: %v", err)
 		}
-		req.Header.Set("Authorization", "Bearer "+apiKey)
+		signProviderRequest(req, apiKey, nil)
 
 		resp, err := client.Do(req)
 		if err != nil {
@@ -1111,7 +1122,7 @@ var inferenceSetOwnerCmd = &cli.Command{
 		if err != nil {
 			return fmt.Errorf("failed to create request: %v", err)
 		}
-		req.Header.Set("Authorization", "Bearer "+apiKey)
+		signProviderRequest(req, apiKey, reqBody)
 		req.Header.Set("Content-Type", "application/json")
 
 		client := &http.Client{Timeout: 15 * time.Second}
@@ -1130,6 +1141,9 @@ var inferenceSetOwnerCmd = &cli.Command{
 				Error struct {
 					Message string `json:"message"`
 				} `json:"error"`
+			}
+			if resp.StatusCode == http.StatusForbidden {
+				color.Yellow("The payout and owner addresses are set by the account owner in the dashboard: %s (Settings).", build.DefaultInferenceDashboardURL)
 			}
 			if json.Unmarshal(body, &errResp) == nil && errResp.Error.Message != "" {
 				return fmt.Errorf("failed to update: %s", errResp.Error.Message)
@@ -1197,7 +1211,7 @@ var inferenceSetBeneficiaryCmd = &cli.Command{
 		if err != nil {
 			return fmt.Errorf("failed to create request: %v", err)
 		}
-		req.Header.Set("Authorization", "Bearer "+apiKey)
+		signProviderRequest(req, apiKey, reqBody)
 		req.Header.Set("Content-Type", "application/json")
 
 		resp, err := client.Do(req)
@@ -1216,6 +1230,9 @@ var inferenceSetBeneficiaryCmd = &cli.Command{
 				Error struct {
 					Message string `json:"message"`
 				} `json:"error"`
+			}
+			if resp.StatusCode == http.StatusForbidden {
+				color.Yellow("The payout and owner addresses are set by the account owner in the dashboard: %s (Settings).", build.DefaultInferenceDashboardURL)
 			}
 			if json.Unmarshal(body, &errResp) == nil && errResp.Error.Message != "" {
 				return fmt.Errorf("failed to update: %s", errResp.Error.Message)
