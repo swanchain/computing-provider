@@ -49,9 +49,17 @@ async function fetchJson<T>(endpoint: string): Promise<T> {
   return response.json();
 }
 
-async function postJson<T>(endpoint: string, body?: unknown): Promise<T> {
+// Opens the unlock dialog when a change is refused for want of the operator
+// token. Resolves true once this tab holds an accepted token, false if the
+// operator cancels. Registered by the app; null until then.
+type UnlockHandler = () => Promise<boolean>;
+let unlockHandler: UnlockHandler | null = null;
+
+export const UNLOCK_NEEDED = 'This change needs the operator token. Unlock operator controls with dashboard.token and try again.';
+
+async function sendJson<T>(method: 'POST' | 'PUT', endpoint: string, body?: unknown): Promise<T> {
   const response = await fetch(`${API_BASE}${endpoint}`, {
-    method: 'POST',
+    method,
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: body ? JSON.stringify(body) : undefined,
   });
@@ -62,17 +70,26 @@ async function postJson<T>(endpoint: string, body?: unknown): Promise<T> {
   return response.json();
 }
 
-async function putJson<T>(endpoint: string, body: unknown): Promise<T> {
-  const response = await fetch(`${API_BASE}${endpoint}`, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json', ...authHeaders() },
-    body: JSON.stringify(body),
-  });
-  if (!response.ok) {
-    const responseBody = await response.json().catch(() => null) as { error?: string } | null;
-    throw new ApiError(response.status, responseBody?.error ?? `API error: ${response.status} ${response.statusText}`);
+// A write the dashboard refuses for a missing or stale token (401) asks for
+// the token and, once it is accepted, is sent again. Only the token check
+// answers 401, and it answers before the change is made, so the change is
+// made once.
+async function writeJson<T>(method: 'POST' | 'PUT', endpoint: string, body?: unknown): Promise<T> {
+  try {
+    return await sendJson<T>(method, endpoint, body);
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.status !== 401) throw error;
+    if (unlockHandler && await unlockHandler()) return sendJson<T>(method, endpoint, body);
+    throw new ApiError(401, UNLOCK_NEEDED);
   }
-  return response.json();
+}
+
+function postJson<T>(endpoint: string, body?: unknown): Promise<T> {
+  return writeJson<T>('POST', endpoint, body);
+}
+
+function putJson<T>(endpoint: string, body: unknown): Promise<T> {
+  return writeJson<T>('PUT', endpoint, body);
 }
 
 export const api = {
@@ -85,6 +102,11 @@ export const api = {
   clearAccessToken: () => {
     accessToken = '';
     sessionStorage.removeItem(TOKEN_KEY);
+  },
+  /** Registers what opens the unlock dialog; returns a function that removes it. */
+  onUnlockRequired: (handler: UnlockHandler) => {
+    unlockHandler = handler;
+    return () => { if (unlockHandler === handler) unlockHandler = null; };
   },
 
   // Metrics

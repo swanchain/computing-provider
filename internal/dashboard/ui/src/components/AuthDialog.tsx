@@ -5,11 +5,13 @@ import { api } from '../api/client';
 
 interface AuthDialogProps {
   open: boolean;
+  /** Opened because a change was refused for want of the token; the change is made once it is accepted. */
+  forChange?: boolean;
   onClose: () => void;
   onAuthenticated: () => void;
 }
 
-export function AuthDialog({ open, onClose, onAuthenticated }: AuthDialogProps) {
+export function AuthDialog({ open, forChange = false, onClose, onAuthenticated }: AuthDialogProps) {
   const [token, setToken] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -93,7 +95,11 @@ export function AuthDialog({ open, onClose, onAuthenticated }: AuthDialogProps) 
             </div>
             <div>
               <h2 id="unlock-title" className="text-lg font-semibold text-white">Unlock operator controls</h2>
-              <p id="unlock-description" className="mt-1 text-sm text-slate-300">Monitoring stays read-only until this browser tab is unlocked.</p>
+              <p id="unlock-description" className="mt-1 text-sm text-slate-300">
+                {forChange
+                  ? 'That change needs the operator token. Paste it below and the change is made.'
+                  : 'Monitoring stays read-only until this browser tab is unlocked.'}
+              </p>
             </div>
           </div>
           <button
@@ -120,9 +126,11 @@ export function AuthDialog({ open, onClose, onAuthenticated }: AuthDialogProps) 
               placeholder="Paste dashboard.token"
               aria-describedby="token-help"
             />
-            <p id="token-help" className="mt-2 text-xs leading-5 text-slate-300">
-              On the provider host, read <code className="rounded bg-slate-800 px-1.5 py-0.5 text-slate-300">$CP_PATH/dashboard.token</code>. The token is kept only for this browser tab.
-            </p>
+            <div id="token-help" className="mt-2 space-y-1 text-xs leading-5 text-slate-300">
+              <p>On the provider host, print it with:</p>
+              <pre className="overflow-x-auto rounded bg-slate-800 px-2 py-1.5 font-mono text-slate-200">cat ~/.swan/computing/dashboard.token</pre>
+              <p>If the node runs with <code className="rounded bg-slate-800 px-1.5 py-0.5 text-slate-300">CP_PATH</code> set, the file is <code className="rounded bg-slate-800 px-1.5 py-0.5 text-slate-300">$CP_PATH/dashboard.token</code>. The token is kept only for this browser tab.</p>
+            </div>
           </div>
 
           {error && <p role="alert" className="rounded-lg border border-red-800/70 bg-red-950/40 px-3 py-2 text-sm text-red-300">{error}</p>}
@@ -134,7 +142,7 @@ export function AuthDialog({ open, onClose, onAuthenticated }: AuthDialogProps) 
               disabled={submitting || !token.trim()}
               className="min-h-10 rounded-lg bg-blue-600 px-4 text-sm font-medium text-white transition hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {submitting ? 'Checking…' : 'Unlock'}
+              {submitting ? 'Checking…' : forChange ? 'Unlock and continue' : 'Unlock'}
             </button>
           </div>
         </form>
