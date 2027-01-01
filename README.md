@@ -6,7 +6,7 @@
 Turn your GPU — or a subscription-backed model proxy — into a paid inference
 endpoint on the [Swan Inference](https://inference.swanchain.io) marketplace.
 
-Latest release: [v0.8.2](https://github.com/swanchain/computing-provider/releases/tag/v0.8.2).
+Latest release: [v0.9.0](https://github.com/swanchain/computing-provider/releases/tag/v0.9.0).
 
 ![Computing Provider v0.7.1 dashboard overview with usage, estimated earnings, hub models, and GPU capacity](docs/images/dashboard.png)
 
