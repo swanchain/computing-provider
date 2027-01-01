@@ -118,9 +118,9 @@ type RegisterPayload struct {
 	NodeName   string `json:"node_name,omitempty"`   // Human-readable provider name from config
 	WorkerAddr string `json:"worker_addr"`
 	OwnerAddr  string `json:"owner_addr"`
-	Token      string `json:"token,omitempty"` // API key for authentication (sk-prov-*)
-	// The API key proved instead of sent: the key's public id and a proof
-	// bound to this connection's challenge and this node id. Token is empty.
+	// The API key, proved: the key's public id and a proof bound to this
+	// connection's challenge and this node id. There is deliberately no field
+	// for the key itself.
 	KeyID       string      `json:"key_id,omitempty"`
 	KeyProof    string      `json:"key_proof,omitempty"`
 	Signature   string      `json:"signature,omitempty"`
@@ -358,7 +358,6 @@ type InferenceClient struct {
 	workerAddr                string
 	ownerAddr                 string
 	apiKey                    string      // Provider API key for authentication (sk-prov-*)
-	keyAuthMode               string      // keyproof.ModeProof (default) or keyproof.ModeSend
 	authChallenge             chan string // challenge from Swan Inference for the register in progress
 	models                    []string
 	wsURL                     string
@@ -465,7 +464,6 @@ func NewInferenceClient(nodeID, workerAddr, ownerAddr string) *InferenceClient {
 		workerAddr:    workerAddr,
 		ownerAddr:     ownerAddr,
 		apiKey:        apiKey,
-		keyAuthMode:   keyproof.ResolveMode(config.Inference.KeyAuthMode),
 		authChallenge: make(chan string, 1),
 		models:        config.Inference.Models,
 		wsURL:         wsURL,
@@ -650,7 +648,7 @@ func (c *InferenceClient) checkProviderStatus() (*ProviderStatusResponse, error)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create status request: %w", err)
 	}
-	keyproof.Sign(req, c.authMode(), c.apiKey, nil)
+	keyproof.Sign(req, c.apiKey, nil)
 
 	resp, err := client.Do(req)
 	if err != nil {
@@ -1251,19 +1249,11 @@ func probeEndpointEngine(client *http.Client, endpoint string) string {
 // authChallengeTimeout is how long register waits for a challenge.
 var authChallengeTimeout = 10 * time.Second
 
-func (c *InferenceClient) authMode() string {
-	if c.keyAuthMode == "" {
-		return keyproof.ModeProof
-	}
-	return c.keyAuthMode
-}
-
 // requestAuthChallenge asks Swan Inference for a challenge on this connection
-// and waits for it. There is deliberately no fallback to sending the key when
-// none arrives: whoever can drop one message on the path could otherwise make
-// the node hand the key over. The registration fails and the reconnect loop
-// tries again; an operator who must talk to a service without proof support
-// sets KeyAuthMode = "send" explicitly.
+// and waits for it. There is no fallback to sending the key when none
+// arrives, and no setting that adds one: whoever can drop one message on the
+// path could otherwise make the node hand the key over. The registration
+// fails and the reconnect loop tries again.
 func (c *InferenceClient) requestAuthChallenge() (string, error) {
 	// A challenge left over from an earlier connection is not for this one.
 	select {
@@ -1290,21 +1280,17 @@ func (c *InferenceClient) requestAuthChallenge() (string, error) {
 		}
 		return nonce, nil
 	case <-time.After(authChallengeTimeout):
-		return "", fmt.Errorf("no challenge from Swan Inference within %s; not registering, because the API key is never sent in proof mode (set [Inference] KeyAuthMode = \"send\" only if this service does not support key proofs)", authChallengeTimeout)
+		return "", fmt.Errorf("no challenge from Swan Inference within %s: the service did not offer key-proof authentication, and this node does not send its API key; not registering", authChallengeTimeout)
 	case <-c.stopCh:
 		return "", fmt.Errorf("client stopped")
 	}
 }
 
-// applyKeyAuth puts the node's credentials into a register payload. By
-// default the API key is proved against a challenge from Swan Inference and
-// is not part of the register message at all.
+// applyKeyAuth puts the node's credentials into a register payload. The API
+// key is proved against a challenge from Swan Inference and is never part of
+// the register message.
 func (c *InferenceClient) applyKeyAuth(payload *RegisterPayload) error {
 	if c.apiKey == "" {
-		return nil
-	}
-	if c.authMode() == keyproof.ModeSend {
-		payload.Token = c.apiKey
 		return nil
 	}
 	nonce, err := c.requestAuthChallenge()
@@ -1375,11 +1361,7 @@ func (c *InferenceClient) register() error {
 	}
 
 	if len(c.apiKey) > 0 {
-		how := "API key proved, not sent"
-		if payload.Token != "" {
-			how = "API key sent (KeyAuthMode = \"send\")"
-		}
-		logs.GetLogger().Infof("Sent registration for provider %s (owner: %s) with models: %v; %s", c.nodeID, c.ownerAddr, c.models, how)
+		logs.GetLogger().Infof("Sent registration for provider %s (owner: %s) with models: %v; API key proved, not sent", c.nodeID, c.ownerAddr, c.models)
 	} else {
 		logs.GetLogger().Warnf("Sent registration for provider %s (owner: %s) with models: %v - NO TOKEN SET!", c.nodeID, c.ownerAddr, c.models)
 	}

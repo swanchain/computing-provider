@@ -367,12 +367,10 @@ func (c *AuthClient) doRequestWithBearerToken(method, path, token string, body i
 }
 
 // authorize sets the Authorization header. An account session token is a
-// bearer token. A provider API key is proved instead of sent, unless the
-// operator chose otherwise (INFERENCE_KEY_AUTH_MODE=send); setup runs before
-// a config file exists, so the environment is the only switch here.
+// bearer token. A provider API key is proved, never sent.
 func authorize(req *http.Request, token string, body []byte) {
 	if keyproof.IsProviderKey(token) {
-		keyproof.Sign(req, keyproof.ResolveMode(""), token, body)
+		keyproof.Sign(req, token, body)
 		return
 	}
 	req.Header.Set("Authorization", "Bearer "+token)

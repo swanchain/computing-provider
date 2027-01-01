@@ -37,7 +37,8 @@ func TestProviderKeyIsProvedAndSessionTokenIsBearer(t *testing.T) {
 	}
 }
 
-func TestSendModeFromEnvironmentSendsTheKey(t *testing.T) {
+// No environment setting turns the proof back into the key.
+func TestEnvironmentCannotMakeSetupSendTheKey(t *testing.T) {
 	t.Setenv("INFERENCE_KEY_AUTH_MODE", "send")
 	const key = "sk-prov-0123456789abcdef0123456789abcdef0123456789abcdef"
 	var auth string
@@ -51,7 +52,7 @@ func TestSendModeFromEnvironmentSendsTheKey(t *testing.T) {
 	if err := c.doRequestWithBearerToken("GET", "/provider/status", key, nil, &out); err != nil {
 		t.Fatal(err)
 	}
-	if auth != "Bearer "+key {
-		t.Errorf("send mode Authorization = %q", auth)
+	if !strings.HasPrefix(auth, "SwanKey id=") || strings.Contains(auth, "sk-prov-") {
+		t.Errorf("Authorization = %q, want a proof", auth)
 	}
 }

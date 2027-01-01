@@ -9,7 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/swanchain/computing-provider-v2/conf"
 	"github.com/swanchain/computing-provider-v2/internal/keyproof"
 )
 
@@ -107,7 +106,7 @@ func (c *ProviderStatsClient) fetch(ctx context.Context) (*ProviderStats, error)
 	if err != nil {
 		return nil, err
 	}
-	keyproof.Sign(req, providerKeyAuthMode(), c.apiKey, nil)
+	keyproof.Sign(req, c.apiKey, nil)
 	req.Header.Set("Accept", "application/json")
 
 	resp, err := c.client.Do(req)
@@ -131,14 +130,4 @@ func (c *ProviderStatsClient) fetch(ctx context.Context) (*ProviderStats, error)
 	}
 	s := envelope.ProviderStats
 	return &s, nil
-}
-
-// providerKeyAuthMode is how the provider API key is presented to Swan
-// Inference: proved by default, sent only when the operator configured it.
-func providerKeyAuthMode() string {
-	configured := ""
-	if cfg := conf.GetConfig(); cfg != nil {
-		configured = cfg.Inference.KeyAuthMode
-	}
-	return keyproof.ResolveMode(configured)
 }

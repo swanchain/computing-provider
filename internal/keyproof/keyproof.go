@@ -18,7 +18,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -33,45 +32,8 @@ const (
 	Scheme = "SwanKey"
 )
 
-// Auth modes for the provider API key.
-const (
-	// ModeProof proves the key; the key is never sent. The default.
-	ModeProof = "proof"
-	// ModeSend sends the key itself. Only for a service that does not
-	// support proofs.
-	ModeSend = "send"
-)
-
-// NormalizeMode maps a configured value to a mode. Empty means the default.
-func NormalizeMode(v string) (string, error) {
-	switch strings.ToLower(strings.TrimSpace(v)) {
-	case "", ModeProof:
-		return ModeProof, nil
-	case ModeSend:
-		return ModeSend, nil
-	}
-	return "", fmt.Errorf("invalid KeyAuthMode %q: use %q or %q", v, ModeProof, ModeSend)
-}
-
-// ModeEnv overrides the configured mode.
-const ModeEnv = "INFERENCE_KEY_AUTH_MODE"
-
-// ResolveMode returns the mode in effect: the environment override if set,
-// otherwise the configured value. A value that is not a mode resolves to
-// proving the key, so a typo can never cause the key to be sent.
-func ResolveMode(configured string) string {
-	if v := strings.TrimSpace(os.Getenv(ModeEnv)); v != "" {
-		configured = v
-	}
-	mode, err := NormalizeMode(configured)
-	if err != nil {
-		return ModeProof
-	}
-	return mode
-}
-
 // IsProviderKey reports whether token is a provider API key (as opposed to
-// an account session token, which is sent as a bearer token as before).
+// an account session token, which is sent as a bearer token).
 func IsProviderKey(token string) bool {
 	return strings.HasPrefix(token, "sk-prov-")
 }
@@ -118,19 +80,17 @@ func RequestContext(timestamp int64, method, requestURI string, body []byte) str
 	return "http|" + strconv.FormatInt(timestamp, 10) + "|" + strings.ToUpper(method) + "|" + requestURI + "|" + hex.EncodeToString(sum[:])
 }
 
-// AuthorizationHeader returns the Authorization value for one request.
-// In ModeSend it is the key itself; otherwise a proof bound to this request
-// and to now. Each proof is accepted once, so call it per request.
-func AuthorizationHeader(mode, key, method, requestURI string, body []byte, now time.Time) string {
-	if mode == ModeSend {
-		return "Bearer " + key
-	}
+// AuthorizationHeader returns the Authorization value for one request: a
+// proof of the key bound to this request and to now. The key itself is never
+// part of it, and there is no option that puts it there. Each proof is
+// accepted once, so call it per request.
+func AuthorizationHeader(key, method, requestURI string, body []byte, now time.Time) string {
 	ts := now.Unix()
 	return fmt.Sprintf("%s id=%s, ts=%d, proof=%s", Scheme, KeyID(key), ts, Seal(key, RequestContext(ts, method, requestURI, body)))
 }
 
-// Sign sets the Authorization header of req for the provider key. body must
-// be the bytes the request will send (nil when it has none).
-func Sign(req *http.Request, mode, key string, body []byte) {
-	req.Header.Set("Authorization", AuthorizationHeader(mode, key, req.Method, req.URL.RequestURI(), body, time.Now()))
+// Sign sets the Authorization header of req to a proof of the provider key.
+// body must be the bytes the request will send (nil when it has none).
+func Sign(req *http.Request, key string, body []byte) {
+	req.Header.Set("Authorization", AuthorizationHeader(key, req.Method, req.URL.RequestURI(), body, time.Now()))
 }

@@ -172,14 +172,10 @@ func getServiceURL(cfg *conf.ComputeNode) string {
 }
 
 // getAPIKey retrieves the API key from config or environment
-// signProviderRequest authorizes a request to Swan Inference with the
-// provider key: by proof unless the operator configured the key to be sent.
+// signProviderRequest authorizes a request to Swan Inference by proving the
+// provider key. The key itself is never sent.
 func signProviderRequest(req *http.Request, apiKey string, body []byte) {
-	configured := ""
-	if cfg := conf.GetConfig(); cfg != nil {
-		configured = cfg.Inference.KeyAuthMode
-	}
-	keyproof.Sign(req, keyproof.ResolveMode(configured), apiKey, body)
+	keyproof.Sign(req, apiKey, body)
 }
 
 func getAPIKey(cfg *conf.ComputeNode) string {

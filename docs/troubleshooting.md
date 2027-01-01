@@ -35,7 +35,7 @@ nvidia-smi  # if using GPU
 | `permission denied...docker.sock` | `sudo usermod -aG docker $USER`, then start a new shell |
 | `could not select device driver "nvidia"` | Install the [NVIDIA Container Toolkit](installation.md#install-nvidia-container-toolkit), then restart Docker |
 | `authentication required` | Set `ApiKey` in `config.toml` or the `INFERENCE_API_KEY` env var |
-| `no challenge from Swan Inference within 10s` | The service did not answer the API key challenge. The node does not fall back to sending the key. Check connectivity; only if the service does not support key proofs, set `[Inference] KeyAuthMode = "send"` |
+| `no challenge from Swan Inference within 10s` | The service did not offer key-proof authentication. The node never sends its API key, so it does not register. Check connectivity to the service; if the service is an older build, it must be upgraded |
 | `Key proof timestamp is outside the accepted window` | The node's clock is more than two minutes off. Sync it (NTP) |
 | `invalid provider API key` | Key must start with `sk-prov-` and not be revoked. Consumer keys (`sk-swan-*`) do not work |
 | `WebSocket connection failed` | Check `WebSocketURL` and outbound connectivity on port 443 |

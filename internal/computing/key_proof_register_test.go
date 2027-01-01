@@ -4,12 +4,16 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/swanchain/computing-provider-v2/conf"
 	"github.com/swanchain/computing-provider-v2/internal/keyproof"
 )
 
@@ -84,12 +88,11 @@ func (h *fakeHub) everything() string {
 
 // connectedClient dials the fake hub and runs the client's real pumps on the
 // connection, the way start and reconnect do.
-func connectedClient(t *testing.T, wsURL, mode string) *InferenceClient {
+func connectedClient(t *testing.T, wsURL string) *InferenceClient {
 	t.Helper()
 	c := &InferenceClient{
 		nodeID:        "node-under-test",
 		apiKey:        testProviderKey,
-		keyAuthMode:   mode,
 		authChallenge: make(chan string, 1),
 		wsURL:         wsURL,
 		send:          make(chan []byte, 16),
@@ -118,7 +121,7 @@ func sendRegister(t *testing.T, c *InferenceClient, payload RegisterPayload) {
 
 func TestRegisterProvesTheKeyAndNeverSendsIt(t *testing.T) {
 	hub, url := newFakeHub(t, true)
-	c := connectedClient(t, url, keyproof.ModeProof)
+	c := connectedClient(t, url)
 
 	payload := RegisterPayload{NodeID: c.nodeID}
 	if err := c.applyKeyAuth(&payload); err != nil {
@@ -128,9 +131,6 @@ func TestRegisterProvesTheKeyAndNeverSendsIt(t *testing.T) {
 
 	select {
 	case got := <-hub.register:
-		if got.Token != "" {
-			t.Errorf("register carried a token: %q", got.Token)
-		}
 		if got.KeyID != keyproof.KeyID(testProviderKey) {
 			t.Errorf("key id = %q", got.KeyID)
 		}
@@ -155,18 +155,18 @@ func TestNoChallengeMeansNoRegistrationAndNoKey(t *testing.T) {
 	t.Cleanup(func() { authChallengeTimeout = old })
 
 	hub, url := newFakeHub(t, false)
-	c := connectedClient(t, url, keyproof.ModeProof)
+	c := connectedClient(t, url)
 
 	payload := RegisterPayload{NodeID: c.nodeID}
 	err := c.applyKeyAuth(&payload)
 	if err == nil {
 		t.Fatal("registration proceeded without a challenge")
 	}
-	if payload.Token != "" || payload.KeyProof != "" {
+	if payload.KeyID != "" || payload.KeyProof != "" {
 		t.Errorf("payload carries credentials after a failed challenge: %+v", payload)
 	}
-	if !strings.Contains(err.Error(), "KeyAuthMode") {
-		t.Errorf("error does not tell the operator about the switch: %v", err)
+	if !strings.Contains(err.Error(), "does not send its API key") {
+		t.Errorf("error does not say why registration stopped: %v", err)
 	}
 
 	time.Sleep(100 * time.Millisecond) // let anything queued reach the service
@@ -186,7 +186,7 @@ func TestNoChallengeMeansNoRegistrationAndNoKey(t *testing.T) {
 // A challenge left from an earlier connection must not be used for this one.
 func TestAStaleChallengeIsNotReused(t *testing.T) {
 	hub, url := newFakeHub(t, true)
-	c := connectedClient(t, url, keyproof.ModeProof)
+	c := connectedClient(t, url)
 	c.authChallenge <- "challenge-from-an-earlier-connection"
 
 	payload := RegisterPayload{NodeID: c.nodeID}
@@ -195,24 +195,6 @@ func TestAStaleChallengeIsNotReused(t *testing.T) {
 	}
 	if want := keyproof.Seal(testProviderKey, keyproof.RegisterContext(hub.nonce, c.nodeID)); payload.KeyProof != want {
 		t.Fatal("the proof was made for a stale challenge")
-	}
-}
-
-// The explicit switch for a service without proof support.
-func TestSendModeSendsTheKeyWithoutAChallenge(t *testing.T) {
-	hub, url := newFakeHub(t, false)
-	c := connectedClient(t, url, keyproof.ModeSend)
-
-	payload := RegisterPayload{NodeID: c.nodeID}
-	if err := c.applyKeyAuth(&payload); err != nil {
-		t.Fatalf("applyKeyAuth: %v", err)
-	}
-	if payload.Token != testProviderKey || payload.KeyProof != "" {
-		t.Fatalf("send mode payload = %+v", payload)
-	}
-	time.Sleep(100 * time.Millisecond)
-	if strings.Contains(hub.everything(), `"auth_challenge"`) {
-		t.Error("send mode asked for a challenge")
 	}
 }
 
@@ -225,7 +207,7 @@ func TestStatusPollProvesTheKey(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := &InferenceClient{apiKey: testProviderKey, keyAuthMode: keyproof.ModeProof, serviceURL: srv.URL}
+	c := &InferenceClient{apiKey: testProviderKey, serviceURL: srv.URL}
 	if _, err := c.checkProviderStatus(); err != nil {
 		t.Fatalf("checkProviderStatus: %v", err)
 	}
@@ -244,5 +226,72 @@ func TestStatusPollProvesTheKey(t *testing.T) {
 	}
 	if want := keyproof.Seal(testProviderKey, keyproof.RequestContext(ts, "GET", uri, nil)); fields["proof"] != want {
 		t.Fatalf("proof is not for GET %s at ts %d", uri, ts)
+	}
+}
+
+// There is no way to make the node send its key. Everything an operator (or
+// anyone who can edit the node's environment or config) might try is set
+// here, against a service that never offers a challenge; the key must still
+// not appear in the upgrade request, any frame, or the status request.
+func TestNothingMakesTheNodeSendItsKey(t *testing.T) {
+	old := authChallengeTimeout
+	authChallengeTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { authChallengeTimeout = old })
+
+	for _, env := range []string{"INFERENCE_KEY_AUTH_MODE", "KEY_AUTH_MODE", "INFERENCE_AUTH_MODE", "INFERENCE_SEND_KEY"} {
+		t.Setenv(env, "send")
+	}
+
+	// A config file left over from a build that had such a setting loads,
+	// and the setting does nothing.
+	dir := t.TempDir()
+	cfg := "[API]\nNodeName = \"n\"\n\n[Inference]\nEnable = true\nWebSocketURL = \"ws://127.0.0.1:1\"\nApiKey = \"" + testProviderKey + "\"\nKeyAuthMode = \"send\"\nModels = []\n"
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := conf.InitConfig(dir, true); err != nil {
+		t.Fatalf("a config with a leftover KeyAuthMode no longer loads: %v", err)
+	}
+
+	hub, url := newFakeHub(t, false)
+	c := connectedClient(t, url)
+	payload := RegisterPayload{NodeID: c.nodeID}
+	if err := c.applyKeyAuth(&payload); err == nil {
+		t.Fatal("registration proceeded without a challenge")
+	}
+	raw, _ := json.Marshal(payload)
+	if strings.Contains(string(raw), "sk-prov-") || strings.Contains(string(raw), `"token"`) {
+		t.Fatalf("register payload carries the key: %s", raw)
+	}
+
+	var statusAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		statusAuth = r.Header.Get("Authorization") + " " + r.URL.String()
+		_, _ = w.Write([]byte(`{"status":"active","can_connect":true,"api_key_valid":true}`))
+	}))
+	defer srv.Close()
+	c.serviceURL = srv.URL
+	if _, err := c.checkProviderStatus(); err != nil {
+		t.Fatalf("checkProviderStatus: %v", err)
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	if all := hub.everything() + "\n" + statusAuth; strings.Contains(all, testProviderKey) || strings.Contains(all, "sk-prov-") {
+		t.Fatalf("the API key left the node:\n%s", all)
+	}
+	if !strings.HasPrefix(statusAuth, "SwanKey id=") {
+		t.Fatalf("status Authorization = %q", statusAuth)
+	}
+}
+
+// The register message has no field that could carry the key.
+func TestRegisterPayloadHasNoKeyField(t *testing.T) {
+	typ := reflect.TypeOf(RegisterPayload{})
+	for i := 0; i < typ.NumField(); i++ {
+		f := typ.Field(i)
+		tag := strings.Split(f.Tag.Get("json"), ",")[0]
+		if tag == "token" || tag == "api_key" || strings.EqualFold(f.Name, "Token") || strings.EqualFold(f.Name, "ApiKey") {
+			t.Errorf("RegisterPayload has a field for the key: %s (json %q)", f.Name, tag)
+		}
 	}
 }

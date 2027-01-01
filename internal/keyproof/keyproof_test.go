@@ -54,9 +54,9 @@ func TestReferenceVectors(t *testing.T) {
 	}
 }
 
-func TestAuthorizationHeaderByMode(t *testing.T) {
+func TestAuthorizationHeaderIsAProof(t *testing.T) {
 	now := time.Unix(vecTS, 0)
-	got := AuthorizationHeader(ModeProof, vecKey, "GET", "/api/v1/provider/status", nil, now)
+	got := AuthorizationHeader(vecKey, "GET", "/api/v1/provider/status", nil, now)
 	want := "SwanKey id=" + vecKeyID + ", ts=1798830000, proof=" + vecGetProof
 	if got != want {
 		t.Errorf("proof header = %q, want %q", got, want)
@@ -64,20 +64,17 @@ func TestAuthorizationHeaderByMode(t *testing.T) {
 	if strings.Contains(got, vecKey) || strings.Contains(got, "sk-prov-") {
 		t.Error("a proof header contains the key")
 	}
-	if got := AuthorizationHeader(ModeSend, vecKey, "GET", "/x", nil, now); got != "Bearer "+vecKey {
-		t.Errorf("send header = %q", got)
-	}
 }
 
 // A proof made for one request must not be the proof of another.
 func TestProofIsBoundToTheRequest(t *testing.T) {
 	now := time.Unix(vecTS, 0)
-	base := AuthorizationHeader(ModeProof, vecKey, "PUT", "/api/v1/provider/me", []byte(`{"a":1}`), now)
+	base := AuthorizationHeader(vecKey, "PUT", "/api/v1/provider/me", []byte(`{"a":1}`), now)
 	for name, other := range map[string]string{
-		"method": AuthorizationHeader(ModeProof, vecKey, "GET", "/api/v1/provider/me", []byte(`{"a":1}`), now),
-		"path":   AuthorizationHeader(ModeProof, vecKey, "PUT", "/api/v1/provider/me?x=1", []byte(`{"a":1}`), now),
-		"body":   AuthorizationHeader(ModeProof, vecKey, "PUT", "/api/v1/provider/me", []byte(`{"a":2}`), now),
-		"time":   AuthorizationHeader(ModeProof, vecKey, "PUT", "/api/v1/provider/me", []byte(`{"a":1}`), now.Add(time.Second)),
+		"method": AuthorizationHeader(vecKey, "GET", "/api/v1/provider/me", []byte(`{"a":1}`), now),
+		"path":   AuthorizationHeader(vecKey, "PUT", "/api/v1/provider/me?x=1", []byte(`{"a":1}`), now),
+		"body":   AuthorizationHeader(vecKey, "PUT", "/api/v1/provider/me", []byte(`{"a":2}`), now),
+		"time":   AuthorizationHeader(vecKey, "PUT", "/api/v1/provider/me", []byte(`{"a":1}`), now.Add(time.Second)),
 	} {
 		if other == base {
 			t.Errorf("changing the %s did not change the proof", name)
@@ -87,24 +84,9 @@ func TestProofIsBoundToTheRequest(t *testing.T) {
 
 func TestSignUsesPathAndQueryAsSent(t *testing.T) {
 	req, _ := http.NewRequest("GET", "https://example.test/api/v1/provider/status?a=1&b=2", nil)
-	Sign(req, ModeProof, vecKey, nil)
+	Sign(req, vecKey, nil)
 	h := req.Header.Get("Authorization")
 	if !strings.HasPrefix(h, "SwanKey id="+vecKeyID+", ts=") || strings.Contains(h, vecKey) {
 		t.Fatalf("Authorization = %q", h)
-	}
-	Sign(req, ModeSend, vecKey, nil)
-	if req.Header.Get("Authorization") != "Bearer "+vecKey {
-		t.Fatalf("send mode Authorization = %q", req.Header.Get("Authorization"))
-	}
-}
-
-func TestNormalizeMode(t *testing.T) {
-	for in, want := range map[string]string{"": ModeProof, "proof": ModeProof, " Proof ": ModeProof, "send": ModeSend, "SEND": ModeSend} {
-		if got, err := NormalizeMode(in); err != nil || got != want {
-			t.Errorf("NormalizeMode(%q) = %q, %v; want %q", in, got, err, want)
-		}
-	}
-	if _, err := NormalizeMode("bearer"); err == nil {
-		t.Error("an unknown mode was accepted")
 	}
 }

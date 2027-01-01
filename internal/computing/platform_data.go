@@ -142,7 +142,7 @@ func (c *ProviderStatsClient) getJSON(ctx context.Context, path string, out any)
 	if err != nil {
 		return err
 	}
-	keyproof.Sign(req, providerKeyAuthMode(), c.apiKey, nil)
+	keyproof.Sign(req, c.apiKey, nil)
 	req.Header.Set("Accept", "application/json")
 
 	resp, err := c.client.Do(req)

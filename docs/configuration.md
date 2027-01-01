@@ -36,7 +36,6 @@ Pricing = true
 Enable = true                                        # Inference mode is enabled by default
 WebSocketURL = "wss://inference-ws.swanchain.io"     # Swan Inference WebSocket endpoint
 ApiKey = "sk-prov-xxxxxxxxxxxxxxxxxxxx"               # Required: Provider API key from https://inference.swanchain.io
-KeyAuthMode = "proof"                                # Optional: "proof" (default) never sends ApiKey; "send" sends it
 Models = ["meta-llama/Llama-3.2-3B-Instruct"]         # Models this provider serves (must match models.json keys)
 ServiceURL = ""                                      # Optional: HTTP API URL (auto-derived from WebSocketURL if empty)
 LocalGatewayPort = 9088                              # Optional: OpenAI-compatible gateway for your own clients, plus /v1/messages and /v1/responses (-1 disables)
@@ -48,7 +47,6 @@ CLIProxyManagementKey = ""                           # Optional: CLIProxyAPI man
 | `Enable` | No | Enable inference mode (default: true) |
 | `WebSocketURL` | No | Swan Inference WebSocket endpoint |
 | `ApiKey` | Yes | Provider API key (starts with `sk-prov-`). Get one at https://inference.swanchain.io |
-| `KeyAuthMode` | No | How `ApiKey` is presented to Swan Inference. `proof` (default): the node proves it holds the key and the key itself is never sent, so a copy of the traffic is not a copy of the key. `send`: the key is sent as before; use only with a service that does not support key proofs. See [API key proofs](#api-key-proofs) |
 | `Models` | Yes | List of model names to serve (must match keys in `models.json`) |
 | `ServiceURL` | No | HTTP API URL for status checks. Auto-derived from WebSocketURL if empty |
 | `LocalGatewayPort` | No | Port of the loopback-only OpenAI-compatible gateway on `127.0.0.1` (default `9088`, `-1` disables) |
@@ -441,7 +439,6 @@ Each key in `models.json` is the marketplace model ID (must match a value in `Mo
 ```bash
 export INFERENCE_WS_URL=ws://localhost:8081      # Override WebSocket URL for dev
 export INFERENCE_API_KEY=sk-prov-your-key-here   # Override API key
-export INFERENCE_KEY_AUTH_MODE=proof              # Override KeyAuthMode ("proof" or "send")
 ```
 
 ## Environment Variables
@@ -527,8 +524,8 @@ a peer, and each machine is changed from its own dashboard.
 
 ## API key proofs
 
-By default the provider API key never leaves the node. Instead of sending
-the key, the node proves it holds it:
+The provider API key never leaves the node. Instead of sending the key, the
+node proves it holds it:
 
 - **On the WebSocket**, the node asks Swan Inference for a challenge and
   registers with the key's public id and a proof made for that challenge and
@@ -537,18 +534,15 @@ the key, the node proves it holds it:
   `Authorization: SwanKey id=..., ts=..., proof=...`. The proof covers the
   method, path, body and time of that one request and is accepted once.
 
-There is no automatic fallback to sending the key. If Swan Inference does not
-answer the challenge within 10 seconds the registration fails and is retried:
-otherwise anything on the network path that dropped one message could make
-the node hand the key over. The node's clock must be within two minutes of
-real time for HTTP proofs; keep NTP running.
+There is no setting, environment variable or flag that makes the node send
+the key, and no fallback to doing so. If Swan Inference does not answer the
+challenge within 10 seconds the registration fails and is retried: otherwise
+anything on the network path that dropped one message could make the node
+hand the key over. A service that does not offer key-proof authentication
+must be upgraded before this node can register with it.
 
-To talk to a service that does not support proofs, opt out explicitly:
-
-```toml
-[Inference]
-KeyAuthMode = "send"
-```
+The node's clock must be within two minutes of real time for HTTP proofs;
+keep NTP running.
 
 A provider API key is for running the node. The payout and owner addresses,
 and creating or revoking API keys, are managed by the account owner in the

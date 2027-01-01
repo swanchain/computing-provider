@@ -14,7 +14,6 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/swanchain/computing-provider-v2/build"
-	"github.com/swanchain/computing-provider-v2/internal/keyproof"
 )
 
 // atomicWriteFile writes data to a temp file then renames to target path.
@@ -354,16 +353,12 @@ func (l Log) MaxAge() int {
 
 // Inference is the Swan Inference marketplace configuration (default mode)
 type Inference struct {
-	Enable       bool   `toml:"Enable"`
-	ServiceURL   string `toml:"ServiceURL"`   // HTTP API URL (e.g., http://localhost:8080)
-	WebSocketURL string `toml:"WebSocketURL"` // WebSocket URL (e.g., wss://inference-ws.swanchain.io)
-	ApiKey       string `toml:"ApiKey"`       // Provider API key for authentication (sk-prov-*)
-	// KeyAuthMode is how ApiKey is presented to Swan Inference. "proof" (the
-	// default, also when empty) proves the key and never sends it. "send"
-	// sends the key itself, for a service that does not support proofs.
-	KeyAuthMode string     `toml:"KeyAuthMode,omitempty"`
-	Models      []string   `toml:"Models"` // Models this provider serves
-	AutoSwitch  AutoSwitch `toml:"AutoSwitch,omitempty"`
+	Enable       bool       `toml:"Enable"`
+	ServiceURL   string     `toml:"ServiceURL"`   // HTTP API URL (e.g., http://localhost:8080)
+	WebSocketURL string     `toml:"WebSocketURL"` // WebSocket URL (e.g., wss://inference-ws.swanchain.io)
+	ApiKey       string     `toml:"ApiKey"`       // Provider API key for authentication (sk-prov-*)
+	Models       []string   `toml:"Models"`       // Models this provider serves
+	AutoSwitch   AutoSwitch `toml:"AutoSwitch,omitempty"`
 	// LocalGatewayPort is where the local gateway listens, on 127.0.0.1 only.
 	// Local clients sent there are recorded as source "local" instead of being
 	// load the node cannot see. 0 means the default; -1 turns it off.
@@ -506,11 +501,6 @@ func InitConfig(cpRepoPath string, standalone bool) error {
 
 	if config.API.GpuUtilizationRejectThreshold == 0 {
 		config.API.GpuUtilizationRejectThreshold = 1.0
-	}
-
-	// A misspelt mode must not silently decide how the API key is handled.
-	if _, err := keyproof.NormalizeMode(config.Inference.KeyAuthMode); err != nil {
-		return fmt.Errorf("[Inference] %w", err)
 	}
 
 	// Early versions created these world-readable. Repair rather than warn:
