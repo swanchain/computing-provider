@@ -9,6 +9,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/swanchain/computing-provider-v2/internal/keyproof"
 )
 
 // The platform's own records of this provider, read with the provider key.
@@ -140,7 +142,7 @@ func (c *ProviderStatsClient) getJSON(ctx context.Context, path string, out any)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.apiKey)
+	keyproof.Sign(req, c.apiKey, nil)
 	req.Header.Set("Accept", "application/json")
 
 	resp, err := c.client.Do(req)

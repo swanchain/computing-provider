@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/swanchain/computing-provider-v2/internal/keyproof"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -23,8 +24,9 @@ func TestFetchProviderAddresses(t *testing.T) {
 	if gotPath != "/api/v1/provider/me" {
 		t.Errorf("path = %q, want /api/v1/provider/me", gotPath)
 	}
-	if gotAuth != "Bearer sk-prov-test" {
-		t.Errorf("auth = %q, want the provider key", gotAuth)
+	// The key is proved, never sent.
+	if !strings.HasPrefix(gotAuth, "SwanKey id="+keyproof.KeyID("sk-prov-test")+", ts=") || strings.Contains(gotAuth, "sk-prov-") {
+		t.Errorf("auth = %q, want a proof of the provider key", gotAuth)
 	}
 	if addr.OwnerAddress != "0xOwner" || addr.BeneficiaryAddress != "0xBene" || addr.WorkerAddress != "0xWorker" {
 		t.Errorf("got %+v", addr)

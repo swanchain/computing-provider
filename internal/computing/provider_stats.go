@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/swanchain/computing-provider-v2/internal/keyproof"
 )
 
 const (
@@ -104,7 +106,7 @@ func (c *ProviderStatsClient) fetch(ctx context.Context) (*ProviderStats, error)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.apiKey)
+	keyproof.Sign(req, c.apiKey, nil)
 	req.Header.Set("Accept", "application/json")
 
 	resp, err := c.client.Do(req)

@@ -521,3 +521,30 @@ The overview, Requests and Routing views then cover every machine, and
 Diagnostics, Proxies and Logs get a machine switch. Other machines are
 read-only here: this node only ever reads a fixed list of monitoring views from
 a peer, and each machine is changed from its own dashboard.
+
+## API key proofs
+
+The provider API key never leaves the node. Instead of sending the key, the
+node proves it holds it:
+
+- **On the WebSocket**, the node asks Swan Inference for a challenge and
+  registers with the key's public id and a proof made for that challenge and
+  this node. The proof is useless on any other connection.
+- **On HTTP** (status checks, statistics, CLI commands), each request carries
+  `Authorization: SwanKey id=..., ts=..., proof=...`. The proof covers the
+  method, path, body and time of that one request and is accepted once.
+
+There is no setting, environment variable or flag that makes the node send
+the key, and no fallback to doing so. If Swan Inference does not answer the
+challenge within 10 seconds the registration fails and is retried: otherwise
+anything on the network path that dropped one message could make the node
+hand the key over. A service that does not offer key-proof authentication
+must be upgraded before this node can register with it.
+
+The node's clock must be within two minutes of real time for HTTP proofs;
+keep NTP running.
+
+A provider API key is for running the node. The payout and owner addresses,
+and creating or revoking API keys, are managed by the account owner in the
+dashboard; `inference set-beneficiary` and `inference set-owner` are refused
+with the key alone.

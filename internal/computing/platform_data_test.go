@@ -2,9 +2,11 @@ package computing
 
 import (
 	"context"
+	"github.com/swanchain/computing-provider-v2/internal/keyproof"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -90,7 +92,8 @@ func TestBuildHubModelView(t *testing.T) {
 func TestPlatformClientResolvesIDAndCaches(t *testing.T) {
 	var meCalls, detailCalls, fail atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer sk-prov-test" {
+		// The key is proved, never sent.
+		if auth := r.Header.Get("Authorization"); !strings.HasPrefix(auth, "SwanKey id="+keyproof.KeyID("sk-prov-test")+", ts=") || strings.Contains(auth, "sk-prov-") {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
